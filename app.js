@@ -626,6 +626,7 @@ function renderProjects() {
       <form class="form" style="margin-top:16px" data-pform>
         <label>Type<select data-pf="type"><option value="work" ${isWork ? 'selected' : ''}>Work</option><option value="personal" ${!isWork ? 'selected' : ''}>Personal</option></select></label>
         <label>${isWork ? 'Funder / client' : 'Client'}<input type="text" data-pf="client" value="${esc(p.client || '')}"></label>
+        ${isWork ? `<label>Shared admin?<select data-pf="shared"><option value="" ${!p.shared ? 'selected' : ''}>No, its own project</option><option value="1" ${p.shared ? 'selected' : ''}>Yes, split across work projects</option></select></label>` : ''}
         ${isWork ? '' : `<label>Paid?<select data-pf="paid"><option value="" ${!p.paid ? 'selected' : ''}>Unpaid</option><option value="1" ${p.paid ? 'selected' : ''}>Paid</option></select></label>
           ${p.paid ? `<label>Hourly rate ($)<input type="number" step="1" min="0" data-pf="rate" value="${esc(p.rate || '')}"></label>` : ''}`}
         ${hasSched ? '' : `${isWork ? `<label>FTE target (e.g. 0.25)<input type="number" step="0.01" min="0" max="1" data-pf="fteTarget" value="${esc(p.fteTarget || '')}"></label>`
@@ -845,7 +846,22 @@ function renderReports() {
   for (const e of ents) byProj.set(e.projectId || '', (byProj.get(e.projectId || '') || 0) + clipped(e));
   const workProjs = data.projects.filter((p) => p.type === 'work' && (byProj.get(p.id) || (!p.archived && periodsOf(p).length)));
   const rangeWeeks = (b - a) / (7 * DAY);
-  const planRows = data.projects.filter((p) => p.type === 'work').map((p) => { const plan = avgPlan(p, a, b) * fpw * rangeWeeks, done = byProjAll.get(p.id) || 0; return { p, plan, done, pct: plan ? (hrs(done) / plan) * 100 : 0 }; }).filter((x) => x.plan > 0.05);
+  const planRows = data.projects.filter((p) => p.type === 'work' && !p.shared).map((p) => { const plan = avgPlan(p, a, b) * fpw * rangeWeeks, done = byProjAll.get(p.id) || 0; return { p, plan, done, pct: plan ? (hrs(done) / plan) * 100 : 0 }; }).filter((x) => x.plan > 0.05);
+  // shared admin hours are split across work projects by their share of planned FTE
+  const adminProjs = data.projects.filter((p) => p.type === 'work' && p.shared);
+  const adminColor = adminProjs[0]?.color || '#3C4C6C', adminName = adminProjs.length === 1 ? adminProjs[0].name : 'Admin';
+  const adminTot = adminProjs.reduce((t, p) => t + (byProjAll.get(p.id) || 0), 0);
+  const planSum = planRows.reduce((t, x) => t + x.plan, 0);
+  // fill by FTE share; once a project reaches its target, its extra admin flows to projects that still have room
+  planRows.forEach((x) => { x.direct = x.done; x.admin = 0; });
+  let pool = adminTot, open = planRows.filter((x) => x.plan * HOUR > x.direct);
+  for (let it = 0; it < 20 && pool > 1000 && open.length; it++) {
+    const sum = open.reduce((t, x) => t + x.plan, 0); let used = 0; const next = [];
+    for (const x of open) { const room = x.plan * HOUR - x.direct - x.admin, give = pool * (x.plan / sum); if (give >= room) { x.admin += room; used += room; } else { x.admin += give; used += give; next.push(x); } }
+    pool -= used; open = next;
+  }
+  if (pool > 1000 && planSum) planRows.forEach((x) => { x.admin += pool * (x.plan / planSum); }); // everyone full: share the rest
+  planRows.forEach((x) => { x.done = x.direct + x.admin; x.pct = x.plan ? (hrs(x.done) / x.plan) * 100 : 0; });
   // whole-period target (this month / this week) so we can show hours left
   const fullEnd = (r.range === 'month' || !['week','7','lastmonth','3m','custom'].includes(r.range)) ? monthStart(addDays(monthStart(now), 40)) : r.range === 'week' ? b : null;
   const leftLbl = r.range === 'week' ? 'this week' : 'in ' + fmtDate(a, { month: 'long' });
@@ -886,14 +902,14 @@ function renderReports() {
       <div class="card"><div class="muted">Earned (paid side work)</div><div class="big">$${earned.toLocaleString(undefined, { maximumFractionDigits: 0 })}</div><div class="small muted">${fmtH(earnedH)} on paid projects</div></div>
     </div>
     ${r.type !== 'personal' && fullEnd && planRows.length ? `<section class="card"><h2 style="margin-bottom:4px">Hours left ${leftLbl}</h2><p class="small muted" style="margin:0 0 12px">Your full ${r.range === 'week' ? 'week' : 'month'} target for each work project, minus what you've logged so far.</p>
-      <table class="t left-t"><thead><tr><th>Project</th><th class="num">Target</th><th class="num">Logged</th><th class="num">Left</th></tr></thead><tbody>
-      ${planRows.map((x) => `<tr><td><span class="pdot" style="background:${x.p.color}"></span> ${esc(x.p.name)}</td><td class="num">${x.full.toFixed(1)}h</td><td class="num">${hrs(x.done).toFixed(1)}h</td><td class="num"><b>${x.left.toFixed(1)}h</b></td></tr>`).join('')}
-      <tr class="tot"><td><b>All work</b></td><td class="num">${planRows.reduce((t, x) => t + x.full, 0).toFixed(1)}h</td><td class="num">${hrs(planDone).toFixed(1)}h</td><td class="num"><b>${planRows.reduce((t, x) => t + x.left, 0).toFixed(1)}h</b></td></tr>
+      <table class="t left-t"><thead><tr><th>Project</th><th class="num">Target</th><th class="num">Logged</th>${adminTot ? `<th class="num">incl. ${esc(adminName)}</th>` : ''}<th class="num">Left</th></tr></thead><tbody>
+      ${planRows.map((x) => `<tr><td><span class="pdot" style="background:${x.p.color}"></span> ${esc(x.p.name)}</td><td class="num">${x.full.toFixed(1)}h</td><td class="num">${hrs(x.done).toFixed(1)}h</td>${adminTot ? `<td class="num muted">${hrs(x.admin).toFixed(1)}h</td>` : ''}<td class="num"><b>${x.left.toFixed(1)}h</b></td></tr>`).join('')}
+      <tr class="tot"><td><b>All work</b></td><td class="num">${planRows.reduce((t, x) => t + x.full, 0).toFixed(1)}h</td><td class="num">${hrs(planDone).toFixed(1)}h</td>${adminTot ? `<td class="num muted">${hrs(adminTot).toFixed(1)}h</td>` : ''}<td class="num"><b>${planRows.reduce((t, x) => t + x.left, 0).toFixed(1)}h</b></td></tr>
       </tbody></table></section>` : ''}
-    ${r.type !== 'personal' ? `<section class="card"><h2 style="margin-bottom:4px">${b > now ? 'Planned hours to date' : 'Planned hours'}</h2><p class="small muted" style="margin:0 0 12px">${b > now ? `Hours logged vs. your FTE target up to today (${fmtDate(a)} – ${fmtDate(now)}).` : `Hours logged vs. your FTE target for ${esc(label)}.`}</p>
+    ${r.type !== 'personal' ? `<section class="card"><h2 style="margin-bottom:4px">${b > now ? 'Planned hours to date' : 'Planned hours'}</h2><p class="small muted" style="margin:0 0 12px">${b > now ? `Hours logged vs. your FTE target up to today (${fmtDate(a)} – ${fmtDate(now)}).` : `Hours logged vs. your FTE target for ${esc(label)}.`}${adminTot ? ` <span style="display:inline-flex;align-items:center;gap:4px"><span class="pdot" style="background:${adminColor}"></span>${esc(adminName)} (${hrs(adminTot).toFixed(1)} hrs) is split by FTE share. When a project is full, its share moves to projects with room.</span>` : ''}</p>
       ${planRows.length ? planRows.map((x) => `<div class="prog"><span style="display:flex;align-items:center;gap:8px;min-width:0"><span class="pdot" style="background:${x.p.color}"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(x.p.name)}</span></span>
-        <div class="track"><div class="fill" style="width:${Math.min(100, x.pct)}%;background:${x.p.color}"></div></div>
-        <span class="small" style="text-align:right;font-variant-numeric:tabular-nums">${hrs(x.done).toFixed(1)} of ${x.plan.toFixed(1)} hrs</span><b style="text-align:right">${Math.round(x.pct)}%</b></div>`).join('')
+        <div class="track" style="display:flex">${(() => { const dp = x.plan ? Math.min(100, (hrs(x.direct) / x.plan) * 100) : 0, ap = x.plan ? Math.min(100 - dp, (hrs(x.admin) / x.plan) * 100) : 0; return `<div class="fill" style="width:${dp}%;background:${x.p.color};border-radius:${ap ? '6px 0 0 6px' : '6px'}" title="${esc(x.p.name)}: ${hrs(x.direct).toFixed(1)} hrs"></div>${ap ? `<div class="fill" style="width:${ap}%;background:${adminColor};border-radius:0 6px 6px 0;opacity:.85" title="${esc(adminName)} share: ${hrs(x.admin).toFixed(1)} hrs"></div>` : ''}`; })()}</div>
+        <span class="small" style="text-align:right;font-variant-numeric:tabular-nums">${hrs(x.done).toFixed(1)} of ${x.plan.toFixed(1)} hrs${x.admin > 0.05 * HOUR ? `<br><span class="muted">incl. ${hrs(x.admin).toFixed(1)} ${esc(adminName)}</span>` : ''}</span><b style="text-align:right">${Math.round(x.pct)}%</b></div>`).join('')
         + `<div class="prog" style="border-top:1px solid var(--line);padding-top:8px;margin-top:4px"><b>All work</b><div class="track"><div class="fill" style="width:${Math.min(100, planPct)}%;background:#3C4C6C"></div></div><span class="small" style="text-align:right">${hrs(planDone).toFixed(1)} of ${planTot.toFixed(1)} hrs</span><b style="text-align:right">${Math.round(planPct)}%</b></div>`
         : '<p class="small muted">No FTE targets in this range yet. Set them on each project page.</p>'}</section>` : ''}
     <section class="card"><div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;align-items:center;margin-bottom:10px"><h2>Tasks <span class="small muted" style="font-weight:400">${ui.rep.allTasks ? '(all)' : '(3 active + 2 recently finished per project)'}</span></h2>
@@ -908,10 +924,10 @@ function renderReports() {
       <section class="card" style="flex:1 1 380px"><h2 style="margin-bottom:12px">Hours by project</h2>
         ${projBars.map(([pid, ms]) => { const p = proj(pid || null); return `<div class="hbar"><span style="display:flex;align-items:center;gap:6px;min-width:0"><span class="pdot" style="background:${p.color}"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}</span></span><div class="track"><div class="fill" style="width:${(ms / pbMax) * 100}%;background:${p.color}"></div></div><span style="text-align:right">${fmtH(ms)}</span></div>`; }).join('') || '<p class="small muted">No tracked time yet.</p>'}</section>
     </div>
-    <section class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><h2>Time entries</h2><span class="small muted">${ents.length > 50 ? 'Latest 50 shown. The CSV has all ' + ents.length + '.' : ''}</span></div>
+    <section class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><h2>Time entries</h2><span class="small muted">${ui.rep.allEnt && ents.length > 50 ? 'Latest 50 shown. The CSV has all ' + ents.length + '.' : ''}</span></div>
       <div class="scrollx"><table class="t" style="min-width:760px"><thead><tr><th>Date</th><th>Project</th><th>What</th><th>Time</th><th class="r">Hours</th></tr></thead><tbody>
-      ${recent.map((e) => `<tr style="cursor:pointer" data-act="editEntry" data-id="${e.id}"><td>${fmtDate(e.start)}</td><td><span style="display:inline-flex;align-items:center;gap:6px"><span class="pdot" style="background:${proj(e.projectId).color}"></span>${esc(proj(e.projectId).name)}</span></td><td>${esc(e.title || (e.todoId && todo(e.todoId)?.title) || '')}</td><td>${fmtTime(e.start)}–${fmtTime(e.end)}</td><td class="r">${hrs(e.end - e.start).toFixed(2)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Nothing tracked in this range.</td></tr>'}
-      </tbody></table></div></section>
+      ${(ui.rep.allEnt ? recent : recent.slice(0, 5)).map((e) => `<tr style="cursor:pointer" data-act="editEntry" data-id="${e.id}"><td>${fmtDate(e.start)}</td><td><span style="display:inline-flex;align-items:center;gap:6px"><span class="pdot" style="background:${proj(e.projectId).color}"></span>${esc(proj(e.projectId).name)}</span></td><td>${esc(e.title || (e.todoId && todo(e.todoId)?.title) || '')}</td><td>${fmtTime(e.start)}–${fmtTime(e.end)}</td><td class="r">${hrs(e.end - e.start).toFixed(2)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Nothing tracked in this range.</td></tr>'}
+      </tbody></table></div>${recent.length > 5 ? `<button class="btn" data-act="repAllEnt" style="margin-top:10px">${ui.rep.allEnt ? '▲ Show fewer' : '▼ Show ' + (recent.length - 5) + ' more'}</button>` : ''}</section>
   </div>`;
 }
 
@@ -1015,6 +1031,7 @@ document.addEventListener('click', (e) => {
     case 'delSub': { e.preventDefault(); const t = task(id); t.subs = t.subs.filter((x) => x.id !== el.dataset.sid); save(); renderProjects(); break; }
     case 'repRange': ui.rep.range = el.dataset.v; renderReports(); break;
     case 'repType': ui.rep.type = el.dataset.v; renderReports(); break;
+    case 'repAllEnt': ui.rep.allEnt = !ui.rep.allEnt; renderReports(); break;
     case 'repAllTasks': ui.rep.allTasks = !ui.rep.allTasks; renderReports(); break;
     case 'repCsv': { const [ra, rb] = repRange(); download('planner_' + ymd(ra) + '_to_' + ymd(addDays(rb, -1)) + '.csv', csvFor(entriesIn(ra, rb, ui.rep.type))); break; }
     case 'editEntry': entryModal(id); break;
@@ -1048,8 +1065,8 @@ document.addEventListener('change', (e) => {
   if (el.dataset.per) { const p = proj(ui.selProject); const x = (p.periods || []).find((y) => y.id === el.dataset.id); if (x) { x[el.dataset.per] = el.value; p.periods.sort((m, n) => (m.start || '') < (n.start || '') ? -1 : 1); save(); renderProjects(); if (p.type === 'work') overbookCheck(); } return; }
   if (el.dataset.pf) {
     const p = proj(ui.selProject); const f = el.dataset.pf;
-    p[f] = f === 'paid' || f === 'ongoing' ? !!el.value : el.value; save();
-    if (['type', 'paid', 'fteTarget', 'fteStart', 'fteEnd', 'rate', 'hpw', 'ongoing'].includes(f)) { renderProjects(); if (p.type === 'work' && ['fteTarget', 'fteStart', 'fteEnd', 'ongoing', 'type'].includes(f)) overbookCheck(); }
+    p[f] = f === 'paid' || f === 'ongoing' || f === 'shared' ? !!el.value : el.value; save();
+    if (['type', 'paid', 'shared', 'fteTarget', 'fteStart', 'fteEnd', 'rate', 'hpw', 'ongoing'].includes(f)) { renderProjects(); if (p.type === 'work' && ['fteTarget', 'fteStart', 'fteEnd', 'ongoing', 'type'].includes(f)) overbookCheck(); }
     return;
   }
   if (el.dataset.tf) {
