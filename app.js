@@ -66,7 +66,7 @@ const entryHours = (e, a, b) => overlap(e.start, e.end, a, b);
 const phaseOf = (e) => e.phase || (e.taskId && task(e.taskId)?.phase) || (e.todoId && todo(e.todoId)?.taskId && task(todo(e.todoId).taskId)?.phase) || '';
 
 // ---------- UI state ----------
-const ui = { planYear: new Date().getFullYear(), planType: 'all', weekOf: weekStart(Date.now()), filter: 'all', laterOpen: true, laterTab: 'todos', taskProj: '', selProject: null, projFilter: 'all', archOpen: false,
+const ui = { planShift: 0, planType: 'all', weekOf: weekStart(Date.now()), filter: 'all', laterOpen: true, laterTab: 'todos', taskProj: '', selProject: null, projFilter: 'all', archOpen: false,
   rep: { range: 'month', from: '', to: '', type: 'all', phaseProject: '' } };
 
 // ---------- toast & modal ----------
@@ -682,9 +682,11 @@ function overbookCheck() {
 
 // ---------- PLAN (year view) ----------
 function renderPlan() {
-  const Y = ui.planYear, y0 = new Date(Y, 0, 1).getTime(), y1 = new Date(Y + 1, 0, 1).getTime(), span = y1 - y0;
+  // rolling 12 months: starts the month before this one, moves with the calendar; arrows shift by 12 months
+  const nd = new Date(), bY = nd.getFullYear(), bM = nd.getMonth() - 1 + ui.planShift;
+  const y0 = new Date(bY, bM, 1).getTime(), y1 = new Date(bY, bM + 12, 1).getTime(), span = y1 - y0;
   const pct = (t) => Math.max(0, Math.min(100, ((t - y0) / span) * 100));
-  const months = [...Array(12)].map((_, i) => [new Date(Y, i, 1).getTime(), new Date(Y, i + 1, 1).getTime()]);
+  const months = [...Array(12)].map((_, i) => [new Date(bY, bM + i, 1).getTime(), new Date(bY, bM + i + 1, 1).getTime()]);
   const fpw = data.settings.fteHoursPerWeek || 40;
   const rng = (p) => [p.fteStart ? parseYmd(p.fteStart) : null, !p.ongoing && p.fteEnd ? addDays(parseYmd(p.fteEnd), 1) : null];
   const hasRange = (p) => !!(p.fteStart || p.ongoing || (p.fteEnd && !p.ongoing) || (p.periods && p.periods.length));
@@ -704,7 +706,7 @@ function renderPlan() {
     ...(p.dates || []).filter((d) => d.date).map((d) => ({ t: parseYmd(d.date), label: d.label, kind: 'key' })),
     ...data.tasks.filter((t) => t.projectId === p.id && t.due).map((t) => ({ t: parseYmd(t.due), label: t.title + (t.done ? ' (done)' : ''), kind: t.done ? 'done' : 'task' }))
   ].filter((m) => m.t >= y0 && m.t < y1);
-  const grid = `<div class="pl-months">${months.map(([m0]) => `<div>${fmtDate(m0, { month: 'short' })}</div>`).join('')}</div>`;
+  const grid = `<div class="pl-months">${months.map(([m0], i) => `<div>${fmtDate(m0, { month: 'short' })}${i === 0 || new Date(m0).getMonth() === 0 ? ` <span style="font-weight:400">'${String(new Date(m0).getFullYear()).slice(2)}</span>` : ''}</div>`).join('')}</div>`;
   const todayLine = now >= y0 && now < y1 ? `<div class="pl-today" style="left:${pct(now)}%"></div>` : '';
   const row = (p) => {
     const [a, b] = rng(p), isW = p.type === 'work';
@@ -744,7 +746,7 @@ function renderPlan() {
   $('#view').innerHTML = `<div class="rep" style="max-width:1400px">
     <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px">
       <h1 style="margin:0;font-size:22px">Plan</h1>
-      <button class="btn" data-act="planYear" data-v="-1" aria-label="Previous year">‹</button><b style="font-size:18px">${Y}</b><button class="btn" data-act="planYear" data-v="1" aria-label="Next year">›</button>
+      <button class="btn" data-act="planShift" data-v="-12" aria-label="Previous 12 months">‹</button><b style="font-size:18px">${fmtDate(y0, { month: 'short', year: 'numeric' })} – ${fmtDate(months[11][0], { month: 'short', year: 'numeric' })}</b><button class="btn" data-act="planShift" data-v="12" aria-label="Next 12 months">›</button>${ui.planShift ? '<button class="btn" data-act="planShift" data-v="0">Today</button>' : ''}
       <div class="seg">${[['all', 'All'], ['work', 'Work'], ['personal', 'Personal']].map(([k, l]) => `<button data-act="planType" data-v="${k}" class="${ui.planType === k ? 'on' : ''}">${l}</button>`).join('')}</div>
       <div class="spacer"></div>
       <div class="legend"><span><i class="sw" style="background:#2A9388"></i>Project dates</span><span><i class="pl-key-sw"></i>Key date</span><span><i class="pl-task-sw"></i>Task due</span><span><i class="sw" style="background:linear-gradient(90deg,#2A9388 60%,#2A938855)"></i>Ongoing</span><span><i class="sw" style="background:#F034FD;width:2px"></i>Today</span></div>
@@ -929,7 +931,7 @@ document.addEventListener('click', (e) => {
       save(); renderProjects(); break; }
     case 'delPeriod': { const p = proj(ui.selProject); p.periods = (p.periods || []).filter((x) => x.id !== id); save(); renderProjects(); break; }
     case 'delDate': { const p = proj(ui.selProject); p.dates = (p.dates || []).filter((d) => d.id !== id); save(); renderProjects(); break; }
-    case 'planYear': ui.planYear += +el.dataset.v; renderPlan(); break;
+    case 'planShift': ui.planShift = +el.dataset.v === 0 ? 0 : ui.planShift + +el.dataset.v; renderPlan(); break;
     case 'planType': ui.planType = el.dataset.v; renderPlan(); break;
     case 'planOpen': ui.selProject = id; location.hash = '#projects'; break;
     case 'color': { const p = proj(ui.selProject); p.color = el.dataset.c; save(); renderProjects(); break; }
