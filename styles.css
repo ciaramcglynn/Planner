@@ -212,3 +212,7 @@ code{background:var(--soft);padding:1px 5px;border-radius:5px;font-size:12px}
 @media (prefers-color-scheme: dark){.pl-row.nobar .pl-mark.m-key::before{background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 3.5l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.8l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z' fill='none' stroke='%23FFFFFF' stroke-width='2.4' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat}}
 
 .pl-mark.m-key.on-light::before{background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 3.5l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.8l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z' fill='none' stroke='%233C4C6C' stroke-width='2.4' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat}
+.prog{display:grid;grid-template-columns:200px minmax(0,1fr) 120px 44px;gap:12px;align-items:center;font-size:14px;margin-bottom:8px}
+.prog .track,.t .track{height:12px;background:var(--soft);border-radius:6px;overflow:hidden}
+.prog .fill,.t .fill{height:100%;border-radius:6px}
+@media (max-width:760px){.prog{grid-template-columns:110px minmax(0,1fr) 44px}.prog>.small{display:none}}
