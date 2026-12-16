@@ -480,7 +480,6 @@ function entryModal(id, preset = {}) {
       <label>Project<select name="projectId">${projectOptions(v.projectId, { includeArchived: true })}</select></label>
       <label>To-do (optional)<select name="todoId"><option value="">None</option>${wkTodos.map((t) => `<option value="${t.id}" ${t.id === v.todoId ? 'selected' : ''}>${esc(t.title)}</option>`).join('')}</select></label>
       <label>Task (optional)<select name="taskId">${taskOptions(v.projectId, v.taskId)}</select></label>
-      <label>Phase<select name="phase">${phaseOptions(v.phase)}</select></label>
       <label>Date<input type="date" name="date" value="${ymd(v.start)}"></label>
       <label>Start<input type="time" name="s" step="900" value="${hhmm(v.start)}"></label>
       <label>End<input type="time" name="e" step="900" value="${hhmm(v.end)}"></label>
@@ -492,11 +491,10 @@ function entryModal(id, preset = {}) {
     const f = $('#ef', m);
     f.projectId.addEventListener('change', () => { f.taskId.innerHTML = taskOptions(f.projectId.value || null, null); });
     f.todoId.addEventListener('change', () => { const t = todo(f.todoId.value); if (t) { if (!f.title.value) f.title.value = t.title; if (t.projectId) { f.projectId.value = t.projectId; f.taskId.innerHTML = taskOptions(t.projectId, t.taskId); } } });
-    f.phase.addEventListener('change', () => handleNewPhase(f.phase));
     const collect = () => {
       const d0 = parseYmd(f.date.value); const [sh, sm] = f.s.value.split(':').map(Number); const [eh, em] = f.e.value.split(':').map(Number);
       let start = d0 + (sh * 60 + sm) * MIN, end = d0 + (eh * 60 + em) * MIN; if (end <= start) end += DAY;
-      return { start, end, plan, title: f.title.value.trim(), projectId: f.projectId.value || null, todoId: f.todoId.value || null, taskId: f.taskId.value || null, phase: f.phase.value === '__new' ? '' : f.phase.value, notes: f.notes.value };
+      return { start, end, plan, title: f.title.value.trim(), projectId: f.projectId.value || null, todoId: f.todoId.value || null, taskId: f.taskId.value || null, phase: v.phase || '', notes: f.notes.value };
     };
     m.addEventListener('click', (ev) => {
       const a = ev.target.closest('[data-m]')?.dataset.m; if (!a) return;
@@ -599,12 +597,11 @@ function renderProjects() {
     </div>
     <div style="display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start">
       <div class="panel" style="flex:999 1 460px;min-width:0">
-        <div class="panel-head"><h2>Tasks</h2><span class="small muted">Phase · Due · Est. / actual</span></div>
+        <div class="panel-head"><h2>Tasks</h2><span class="small muted">Due · Est. / actual</span></div>
         ${tasks.map((t) => `<div class="task ${t.done ? 'task-done' : ''}">
           <div class="task-row">
             <input type="checkbox" ${t.done ? 'checked' : ''} data-tf="done" data-id="${t.id}" aria-label="Task done" style="width:18px;height:18px;accent-color:var(--ink)">
             <input type="text" value="${esc(t.title)}" data-tf="title" data-id="${t.id}" aria-label="Task name" style="${t.done ? 'text-decoration:line-through;color:var(--muted)' : ''}">
-            <select data-tf="phase" data-id="${t.id}" aria-label="Phase">${phaseOptions(t.phase)}</select>
             <input type="date" class="hide-sm" value="${esc(t.due || '')}" data-tf="due" data-id="${t.id}" aria-label="Due date">
             <span class="small hide-sm" style="text-align:right;font-variant-numeric:tabular-nums"><input type="text" value="${t.estMin ? minLabel(t.estMin) : ''}" placeholder="est." data-tf="est" data-id="${t.id}" aria-label="Estimate" style="width:52px;padding:4px 5px"> / ${fmtH(taskAct(t.id))}</span>
             <span style="display:flex;align-items:center;gap:2px;justify-content:flex-end">${t.done ? '' : linkedTodos(t.id, null).some((x) => x.week === ymd(weekStart(Date.now())) && !x.done) ? '<span class="small muted" title="On this week\'s list">✓ This week</span>' : `<button class="mini" type="button" data-act="ptToWeek" data-id="${t.id}" data-sid="" title="Add to this week's to-dos" aria-label="Add to this week" style="width:24px;height:24px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>`}<button class="mini" data-act="delTask" data-id="${t.id}" aria-label="Delete task">×</button></span>
@@ -781,10 +778,10 @@ function repRange() {
 }
 function entriesIn(a, b, type = 'all') { return data.entries.filter((e) => !e.plan && e.end > a && e.start < b && (type === 'all' || proj(e.projectId).type === type)); }
 function csvFor(entries) {
-  const rows = [['Date', 'Project', 'Type', 'Client', 'Task', 'Phase', 'What', 'Start', 'End', 'Hours', 'Rate', 'Amount', 'Notes']];
+  const rows = [['Date', 'Project', 'Type', 'Client', 'Task', 'What', 'Start', 'End', 'Hours', 'Rate', 'Amount', 'Notes']];
   for (const e of entries.slice().sort((a, b) => a.start - b.start)) {
     const p = proj(e.projectId), h = hrs(e.end - e.start), rate = p.paid ? parseFloat(p.rate) || 0 : 0;
-    rows.push([ymd(e.start), p.name, p.type === 'none' ? '' : p.type, p.client || '', e.taskId ? task(e.taskId)?.title || '' : '', phaseOf(e), e.title || (e.todoId && todo(e.todoId)?.title) || '', hhmm(e.start), hhmm(e.end), h.toFixed(2), rate ? rate : '', rate ? (h * rate).toFixed(2) : '', e.notes || '']);
+    rows.push([ymd(e.start), p.name, p.type === 'none' ? '' : p.type, p.client || '', e.taskId ? task(e.taskId)?.title || '' : '', e.title || (e.todoId && todo(e.todoId)?.title) || '', hhmm(e.start), hhmm(e.end), h.toFixed(2), rate ? rate : '', rate ? (h * rate).toFixed(2) : '', e.notes || '']);
   }
   return rows.map((r) => r.map((c) => { const s = String(c ?? ''); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }).join(',')).join('\r\n');
 }
@@ -830,15 +827,12 @@ function renderReports() {
     </div>
     <section class="card"><h2 style="margin-bottom:10px">FTE by work project</h2>${workProjs.length ? `<div class="scrollx"><table class="t" style="min-width:560px"><thead><tr><th style="width:40%">Project</th><th class="r">Hours</th><th class="r">Target FTE</th><th class="r">Actual FTE</th><th class="r">Difference</th></tr></thead><tbody>${fteRows}</tbody><tfoot><tr><th scope="row">Total work</th><td class="r">${hrs(totH).toFixed(1)}</td><td class="r">${totT.toFixed(2)}</td><td class="r">${totA.toFixed(2)}</td><td class="r">${(totA - totT >= 0 ? '+' : '−') + Math.abs(totA - totT).toFixed(2)}</td></tr></tfoot></table></div>` : '<p class="small muted">No work hours in this range yet.</p>'}</section>
     <div style="display:flex;flex-wrap:wrap;gap:16px">
-      <section class="card" style="flex:1 1 380px"><div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;align-items:center;margin-bottom:12px"><h2>Time by phase</h2>
-        <select data-act="phaseProject" aria-label="Which project"><option value="">This range, all projects</option><option value="__all" ${r.phaseProject === '__all' ? 'selected' : ''}>All time, all projects</option>${data.projects.map((p) => `<option value="${p.id}" ${r.phaseProject === p.id ? 'selected' : ''}>All time: ${esc(p.name)}</option>`).join('')}</select></div>
-        ${[...byPh.entries()].sort((x, y) => y[1] - x[1]).map(([ph, ms]) => `<div class="hbar"><span>${esc(ph)}</span><div class="track"><div class="fill" style="width:${(ms / phMax) * 100}%;background:#D43882"></div></div><span class="r" style="text-align:right">${fmtH(ms)}</span></div>`).join('') || '<p class="small muted">No tracked time yet.</p>'}</section>
       <section class="card" style="flex:1 1 380px"><h2 style="margin-bottom:12px">Hours by project</h2>
         ${projBars.map(([pid, ms]) => { const p = proj(pid || null); return `<div class="hbar"><span style="display:flex;align-items:center;gap:6px;min-width:0"><span class="pdot" style="background:${p.color}"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}</span></span><div class="track"><div class="fill" style="width:${(ms / pbMax) * 100}%;background:${p.color}"></div></div><span style="text-align:right">${fmtH(ms)}</span></div>`; }).join('') || '<p class="small muted">No tracked time yet.</p>'}</section>
     </div>
     <section class="card"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><h2>Time entries</h2><span class="small muted">${ents.length > 50 ? 'Latest 50 shown. The CSV has all ' + ents.length + '.' : ''}</span></div>
-      <div class="scrollx"><table class="t" style="min-width:760px"><thead><tr><th>Date</th><th>Project</th><th>What</th><th>Phase</th><th>Time</th><th class="r">Hours</th></tr></thead><tbody>
-      ${recent.map((e) => `<tr style="cursor:pointer" data-act="editEntry" data-id="${e.id}"><td>${fmtDate(e.start)}</td><td><span style="display:inline-flex;align-items:center;gap:6px"><span class="pdot" style="background:${proj(e.projectId).color}"></span>${esc(proj(e.projectId).name)}</span></td><td>${esc(e.title || (e.todoId && todo(e.todoId)?.title) || '')}</td><td>${esc(phaseOf(e))}</td><td>${fmtTime(e.start)}–${fmtTime(e.end)}</td><td class="r">${hrs(e.end - e.start).toFixed(2)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Nothing tracked in this range.</td></tr>'}
+      <div class="scrollx"><table class="t" style="min-width:760px"><thead><tr><th>Date</th><th>Project</th><th>What</th><th>Time</th><th class="r">Hours</th></tr></thead><tbody>
+      ${recent.map((e) => `<tr style="cursor:pointer" data-act="editEntry" data-id="${e.id}"><td>${fmtDate(e.start)}</td><td><span style="display:inline-flex;align-items:center;gap:6px"><span class="pdot" style="background:${proj(e.projectId).color}"></span>${esc(proj(e.projectId).name)}</span></td><td>${esc(e.title || (e.todoId && todo(e.todoId)?.title) || '')}</td><td>${fmtTime(e.start)}–${fmtTime(e.end)}</td><td class="r">${hrs(e.end - e.start).toFixed(2)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Nothing tracked in this range.</td></tr>'}
       </tbody></table></div></section>
   </div>`;
 }
@@ -886,7 +880,6 @@ function renderSettings() {
         <p class="small muted">The app key isn't secret, but no password is ever stored here. You'll sign in on Dropbox's own page.</p>`}
     </section>
     ${gcalSettingsHtml()}
-    <section class="panel"><h2>Phases</h2><p class="small muted">One per line. These show up in every phase menu. You can also add new ones from any menu.</p><textarea id="phases" rows="7" style="width:100%">${esc(s.phases.join('\n'))}</textarea><div style="margin-top:8px"><button class="btn" data-act="savePhases">Save phases</button></div></section>
     <section class="panel"><h2>Preferences</h2><div class="form">
       <label>Hours in 1.0 FTE<input type="number" id="fpw" value="${s.fteHoursPerWeek}" min="1" max="80"></label>
       <label>Week view opens at<select id="scrollHour">${[...Array(13)].map((_, h) => `<option value="${h + 4}" ${s.scrollHour === h + 4 ? 'selected' : ''}>${fmtTime(new Date(2000, 0, 1, h + 4).getTime())}</option>`).join('')}</select></label>

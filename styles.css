@@ -116,7 +116,7 @@ textarea{resize:vertical}
 .form label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted)}
 .form label input,.form label select,.form label textarea{font-size:14px;color:var(--text)}
 .task{padding:10px 0;border-bottom:1px solid var(--line2)}
-.task-row{display:grid;grid-template-columns:22px minmax(0,1fr) 110px 130px 112px 56px;gap:8px;align-items:center}
+.task-row{display:grid;grid-template-columns:22px minmax(0,1fr) 130px 112px 56px;gap:8px;align-items:center}
 .task-row input,.task-row select{width:100%;padding:5px 7px;font-size:13px}
 .subs{padding:4px 0 0 30px;display:flex;flex-direction:column;gap:4px}
 .sub{display:flex;align-items:center;gap:8px;font-size:13px}
@@ -152,7 +152,7 @@ table.t{border-collapse:separate;border-spacing:0;width:100%;font-size:13px}
 .settings{max-width:760px;margin:0 auto;padding:20px 16px;display:flex;flex-direction:column;gap:16px}
 .settings ol{padding-left:20px;line-height:1.6}
 code{background:var(--soft);padding:1px 5px;border-radius:5px;font-size:12px}
-@media (max-width:760px){.later,.weeklist{flex:1 1 100%}.task-row{grid-template-columns:22px minmax(0,1fr) 90px 56px}.task-row .hide-sm{display:none}}
+@media (max-width:760px){.later,.weeklist{flex:1 1 100%}.task-row{grid-template-columns:22px minmax(0,1fr) 56px}.task-row .hide-sm{display:none}}
 
 .addrow{min-width:0}.addrow input[type=text]{flex:1 1 0;min-width:0}.addrow select{flex:0 1 96px;min-width:0}
 .addrow{flex-wrap:wrap}.addrow input[type=text]{flex:1 1 100%}.addrow select{flex:1 1 0}.addrow .btn{flex:0 0 auto}
