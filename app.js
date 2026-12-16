@@ -67,7 +67,7 @@ const phaseOf = (e) => e.phase || (e.taskId && task(e.taskId)?.phase) || (e.todo
 
 // ---------- UI state ----------
 const ui = { planShift: 0, planType: 'all', weekOf: weekStart(Date.now()), filter: 'all', laterOpen: true, laterTab: 'todos', taskProj: '', selProject: null, projFilter: 'all', archOpen: false,
-  rep: { range: 'month', from: '', to: '', type: 'all', phaseProject: '' } };
+  rep: { range: 'month', from: '', to: '', type: 'all', taskProj: '' } };
 
 // ---------- toast & modal ----------
 let toastT;
@@ -174,7 +174,7 @@ function todoFromTask(taskId, subId, week) {
 function setItemDone(taskId, subId, done) {
   const t = task(taskId); if (!t) return;
   const sb = subOf(t, subId);
-  if (sb) sb.done = done; else if (!subId) t.done = done;
+  if (sb) sb.done = done; else if (!subId) { t.done = done; t.doneAt = done ? Date.now() : null; }
   for (const x of linkedTodos(taskId, subId)) { if (x.done !== done) { x.done = done; x.doneAt = done ? Date.now() : null; } }
 }
 function todoActual(id) { return data.entries.filter((e) => e.todoId === id).reduce((s, e) => s + (e.end - e.start), 0); }
@@ -794,20 +794,30 @@ function renderReports() {
   const wk = weeksIn(a, Math.min(b, now));
   let work = 0, pers = 0, earned = 0, earnedH = 0;
   for (const e of entriesIn(a, b)) { const p = proj(e.projectId), o = clipped(e); if (p.type === 'work') work += o; else if (p.type === 'personal') pers += o; if (p.paid && p.rate) { earned += hrs(o) * parseFloat(p.rate); earnedH += o; } }
+  const byProjAll = new Map(); for (const e of entriesIn(a, b)) byProjAll.set(e.projectId || '', (byProjAll.get(e.projectId || '') || 0) + clipped(e));
   const byProj = new Map();
   for (const e of ents) byProj.set(e.projectId || '', (byProj.get(e.projectId || '') || 0) + clipped(e));
   const workProjs = data.projects.filter((p) => p.type === 'work' && (byProj.get(p.id) || (!p.archived && periodsOf(p).length)));
-  let totT = 0, totA = 0, totH = 0;
-  const fteRows = workProjs.map((p) => { const h = byProj.get(p.id) || 0, act = h / HOUR / (fpw * wk), tg = avgPlan(p, a, Math.max(a + DAY, Math.min(b, now))); totT += tg; totA += act; totH += h; const d = act - tg;
-    return `<tr><th scope="row" style="font-weight:500"><span style="display:inline-flex;align-items:center;gap:8px"><span class="pdot" style="background:${p.color}"></span>${esc(p.name)}</span></th><td class="r">${hrs(h).toFixed(1)}</td><td class="r">${tg ? tg.toFixed(2) : '—'}</td><td class="r">${act.toFixed(2)}</td><td class="r" style="color:${!tg ? 'inherit' : d < 0 ? '#C2410C' : '#2563EB'}">${tg ? (d >= 0 ? '+' : '−') + Math.abs(d).toFixed(2) : ''}</td></tr>`; }).join('');
+  const rangeWeeks = (b - a) / (7 * DAY);
+  const planRows = data.projects.filter((p) => p.type === 'work').map((p) => { const plan = avgPlan(p, a, b) * fpw * rangeWeeks, done = byProjAll.get(p.id) || 0; return { p, plan, done, pct: plan ? (hrs(done) / plan) * 100 : 0 }; }).filter((x) => x.plan > 0.05);
+  const planTot = planRows.reduce((t, x) => t + x.plan, 0), planDone = planRows.reduce((t, x) => t + x.done, 0), planPct = planTot ? (hrs(planDone) / planTot) * 100 : 0;
+  const taskTime = (tid, t0, t1) => data.entries.filter((e) => !e.plan && (e.taskId === tid || (e.todoId && todo(e.todoId)?.taskId === tid))).reduce((t, e) => t + overlap(e.start, e.end, t0, t1), 0);
+  const lastWork = (tid) => data.entries.filter((e) => !e.plan && (e.taskId === tid || (e.todoId && todo(e.todoId)?.taskId === tid))).reduce((m, e) => Math.max(m, e.end), 0);
+  const taskRows = [];
+  let hiddenTasks = 0;
+  for (const p of data.projects.filter((x) => (!r.taskProj || x.id === r.taskProj) && (r.type === 'all' || x.type === r.type) && (!x.archived || x.id === r.taskProj))) {
+    const rows = data.tasks.filter((t) => t.projectId === p.id).map((t) => { const tot = taskTime(t.id, 0, Infinity); return { t, p, tot, inR: taskTime(t.id, a, b), pct: t.estMin ? (tot / (t.estMin * MIN)) * 100 : 0, last: lastWork(t.id) }; });
+    const active = rows.filter((x) => !x.t.done).sort((x, y) => y.inR - x.inR || y.last - x.last || ((x.t.due || '9') < (y.t.due || '9') ? -1 : 1));
+    const fin = rows.filter((x) => x.t.done).sort((x, y) => (y.t.doneAt || y.last) - (x.t.doneAt || x.last));
+    const showA = ui.rep.allTasks ? active : active.slice(0, 3), showF = ui.rep.allTasks ? fin : fin.slice(0, 2);
+    hiddenTasks += active.length - showA.length + fin.length - showF.length;
+    taskRows.push(...showA, ...showF);
+  }
   // estimated vs actual on completed to-dos
   let estSum = 0, actSum = 0, nEst = 0;
   for (const t of data.todos) if (t.done && t.doneAt >= a && t.doneAt < b && t.estMin) { const act = todoActual(t.id); if (act) { estSum += t.estMin * MIN; actSum += act; nEst++; } }
   const diff = estSum ? Math.round(((actSum - estSum) / estSum) * 100) : null;
   // phases
-  const phEnts = r.phaseProject === '__all' ? data.entries.filter((e) => !e.plan) : r.phaseProject ? data.entries.filter((e) => !e.plan && e.projectId === r.phaseProject) : ents;
-  const byPh = new Map(); for (const e of phEnts) { const ph = phaseOf(e) || 'No phase'; byPh.set(ph, (byPh.get(ph) || 0) + (r.phaseProject ? e.end - e.start : clipped(e))); }
-  const phMax = Math.max(...byPh.values(), 1);
   const projBars = [...byProj.entries()].sort((x, y) => y[1] - x[1]); const pbMax = Math.max(...byProj.values(), 1);
   const recent = ents.slice().sort((x, y) => y.start - x.start).slice(0, 50);
   $('#view').innerHTML = `<div class="rep">
@@ -825,7 +835,20 @@ function renderReports() {
       <div class="card"><div class="muted">Actual vs estimated</div><div class="big">${diff == null ? '—' : (diff >= 0 ? '+' : '') + diff + '%'}</div><div class="small muted">${diff == null ? 'Add estimates to to-dos and track time on them to see this' : `Completed to-dos took ${Math.abs(diff)}% ${diff >= 0 ? 'longer' : 'less time'} than planned (${nEst} with estimates)`}</div></div>
       <div class="card"><div class="muted">Earned (paid side work)</div><div class="big">$${earned.toLocaleString(undefined, { maximumFractionDigits: 0 })}</div><div class="small muted">${fmtH(earnedH)} on paid projects</div></div>
     </div>
-    <section class="card"><h2 style="margin-bottom:10px">FTE by work project</h2>${workProjs.length ? `<div class="scrollx"><table class="t" style="min-width:560px"><thead><tr><th style="width:40%">Project</th><th class="r">Hours</th><th class="r">Target FTE</th><th class="r">Actual FTE</th><th class="r">Difference</th></tr></thead><tbody>${fteRows}</tbody><tfoot><tr><th scope="row">Total work</th><td class="r">${hrs(totH).toFixed(1)}</td><td class="r">${totT.toFixed(2)}</td><td class="r">${totA.toFixed(2)}</td><td class="r">${(totA - totT >= 0 ? '+' : '−') + Math.abs(totA - totT).toFixed(2)}</td></tr></tfoot></table></div>` : '<p class="small muted">No work hours in this range yet.</p>'}</section>
+    ${r.type !== 'personal' ? `<section class="card"><h2 style="margin-bottom:4px">Planned work hours done</h2><p class="small muted" style="margin:0 0 12px">Hours logged vs hours your FTE targets plan for ${esc(label)} (1.0 FTE = ${fpw} hrs/week).</p>
+      ${planRows.length ? planRows.map((x) => `<div class="prog"><span style="display:flex;align-items:center;gap:8px;min-width:0"><span class="pdot" style="background:${x.p.color}"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(x.p.name)}</span></span>
+        <div class="track"><div class="fill" style="width:${Math.min(100, x.pct)}%;background:${x.p.color}"></div></div>
+        <span class="small" style="text-align:right;font-variant-numeric:tabular-nums">${hrs(x.done).toFixed(1)} of ${x.plan.toFixed(1)} hrs</span><b style="text-align:right">${Math.round(x.pct)}%</b></div>`).join('')
+        + `<div class="prog" style="border-top:1px solid var(--line);padding-top:8px;margin-top:4px"><b>All work</b><div class="track"><div class="fill" style="width:${Math.min(100, planPct)}%;background:#3C4C6C"></div></div><span class="small" style="text-align:right">${hrs(planDone).toFixed(1)} of ${planTot.toFixed(1)} hrs</span><b style="text-align:right">${Math.round(planPct)}%</b></div>`
+        : '<p class="small muted">No FTE targets in this range yet. Set them on each project page.</p>'}</section>` : ''}
+    <section class="card"><div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;align-items:center;margin-bottom:10px"><h2>Tasks <span class="small muted" style="font-weight:400">${ui.rep.allTasks ? '(all)' : '(3 active + 2 recently finished per project)'}</span></h2>
+      <select data-act="repTaskProj" aria-label="Which project"><option value="">All projects</option>${data.projects.filter((p) => !p.archived || p.id === r.taskProj).map((p) => `<option value="${p.id}" ${r.taskProj === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></div>
+      ${taskRows.length ? `<div class="scrollx"><table class="t" style="min-width:680px"><thead><tr><th style="width:34%">Task</th><th class="r">In this range</th><th class="r">Total</th><th class="r">Estimate</th><th style="width:22%">Progress</th><th>Due</th></tr></thead><tbody>
+        ${taskRows.map((x) => `<tr style="${x.t.done ? 'opacity:.6' : ''}"><td><span style="display:inline-flex;align-items:center;gap:8px"><span class="pdot" style="background:${x.p.color}"></span><span>${esc(x.t.title)}${x.t.done ? ' ✓' : ''}<div class="small muted">${esc(x.p.name)}</div></span></span></td>
+          <td class="r">${x.inR ? fmtH(x.inR) : '—'}</td><td class="r">${fmtH(x.tot)}</td><td class="r">${x.t.estMin ? minLabel(x.t.estMin) : '—'}</td>
+          <td>${x.t.estMin ? `<div style="display:flex;align-items:center;gap:8px"><div class="track" style="flex:1 1 0"><div class="fill" style="width:${Math.min(100, x.pct)}%;background:${x.pct > 100 ? '#FF4D6D' : x.p.color}"></div></div><span class="small" style="flex:0 0 38px;text-align:right">${Math.round(x.pct)}%</span></div>` : '<span class="small muted">Add an estimate</span>'}</td>
+          <td class="small">${x.t.due ? fmtDate(parseYmd(x.t.due)) : ''}</td></tr>`).join('')}
+      </tbody></table></div>${hiddenTasks || ui.rep.allTasks ? `<button class="btn" data-act="repAllTasks" style="margin-top:10px">${ui.rep.allTasks ? 'Show fewer' : 'Show all tasks (' + hiddenTasks + ' more)'}</button>` : ''}` : '<p class="small muted">No tasks with time in this range. Add tasks on a project page, then track time on them.</p>'}</section>
     <div style="display:flex;flex-wrap:wrap;gap:16px">
       <section class="card" style="flex:1 1 380px"><h2 style="margin-bottom:12px">Hours by project</h2>
         ${projBars.map(([pid, ms]) => { const p = proj(pid || null); return `<div class="hbar"><span style="display:flex;align-items:center;gap:6px;min-width:0"><span class="pdot" style="background:${p.color}"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}</span></span><div class="track"><div class="fill" style="width:${(ms / pbMax) * 100}%;background:${p.color}"></div></div><span style="text-align:right">${fmtH(ms)}</span></div>`; }).join('') || '<p class="small muted">No tracked time yet.</p>'}</section>
@@ -936,6 +959,7 @@ document.addEventListener('click', (e) => {
     case 'delSub': { e.preventDefault(); const t = task(id); t.subs = t.subs.filter((x) => x.id !== el.dataset.sid); save(); renderProjects(); break; }
     case 'repRange': ui.rep.range = el.dataset.v; renderReports(); break;
     case 'repType': ui.rep.type = el.dataset.v; renderReports(); break;
+    case 'repAllTasks': ui.rep.allTasks = !ui.rep.allTasks; renderReports(); break;
     case 'repCsv': { const [ra, rb] = repRange(); download('planner_' + ymd(ra) + '_to_' + ymd(addDays(rb, -1)) + '.csv', csvFor(entriesIn(ra, rb, ui.rep.type))); break; }
     case 'editEntry': entryModal(id); break;
     case 'dbxConnect': { const k = $('#dbxKey').value.trim(); if (!k) { toast('Paste your Dropbox app key first'); return; } data.settings.dropboxAppKey = k; save({ noSync: true }); DropboxSync.startConnect(k); break; }
@@ -961,7 +985,7 @@ document.addEventListener('change', (e) => {
     save(); renderTop(); renderWeek(); return;
   }
   if (el.dataset.act === 'taskProj') { ui.taskProj = el.value; renderWeek(); return; }
-  if (el.dataset.act === 'phaseProject') { ui.rep.phaseProject = el.value; renderReports(); return; }
+  if (el.dataset.act === 'repTaskProj') { ui.rep.taskProj = el.value; renderReports(); return; }
   if (el.dataset.act === 'repFrom') { ui.rep.from = el.value; renderReports(); return; }
   if (el.dataset.act === 'repTo') { ui.rep.to = el.value; renderReports(); return; }
   if (el.dataset.act === 'dayNote') { const k = el.dataset.day; if (el.value.trim()) data.dayNotes[k] = el.value; else delete data.dayNotes[k]; save(); return; }
