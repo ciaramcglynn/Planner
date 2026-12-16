@@ -66,7 +66,7 @@ const entryHours = (e, a, b) => overlap(e.start, e.end, a, b);
 const phaseOf = (e) => e.phase || (e.taskId && task(e.taskId)?.phase) || (e.todoId && todo(e.todoId)?.taskId && task(todo(e.todoId).taskId)?.phase) || '';
 
 // ---------- UI state ----------
-const ui = { weekOf: weekStart(Date.now()), filter: 'all', laterOpen: true, selProject: null, projFilter: 'all', archOpen: false,
+const ui = { planYear: new Date().getFullYear(), planType: 'all', weekOf: weekStart(Date.now()), filter: 'all', laterOpen: true, laterTab: 'todos', taskProj: '', selProject: null, projFilter: 'all', archOpen: false,
   rep: { range: 'month', from: '', to: '', type: 'all', phaseProject: '' } };
 
 // ---------- toast & modal ----------
@@ -149,7 +149,7 @@ const route = () => (location.hash || '#week').slice(1).split('/')[0] || 'week';
 function render() {
   renderTop();
   const r = route();
-  if (r === 'projects') renderProjects(); else if (r === 'reports') renderReports(); else if (r === 'settings') renderSettings(); else renderWeek();
+  if (r === 'projects') renderProjects(); else if (r === 'plan') renderPlan(); else if (r === 'reports') renderReports(); else if (r === 'settings') renderSettings(); else renderWeek();
 }
 window.addEventListener('hashchange', render);
 
@@ -160,8 +160,49 @@ function carryOver() {
   if (changed) save();
 }
 const showType = (pid) => ui.filter === 'all' || proj(pid).type === ui.filter;
+// ---- links between project tasks/subtasks and to-dos ----
+let ptDrag = null; // {taskId, subId} while dragging a project task
+const subOf = (t, sid) => (t && sid ? (t.subs || []).find((x) => x.id === sid) : null);
+function linkedTodos(taskId, subId) { return data.todos.filter((x) => x.fromTask && x.taskId === taskId && (x.subId || null) === (subId || null)); }
+function todoFromTask(taskId, subId, week) {
+  const t = task(taskId); if (!t) return null; const sb = subOf(t, subId);
+  let td = linkedTodos(taskId, subId).find((x) => !x.done);
+  if (td) { td.week = week; return td; }
+  td = { id: uid(), title: sb ? sb.title : t.title, parent: sb ? t.title : '', projectId: t.projectId, taskId, subId: subId || null, fromTask: true, estMin: sb ? null : t.estMin || null, week, done: false, order: 9999, createdAt: Date.now() };
+  data.todos.push(td); return td;
+}
+function setItemDone(taskId, subId, done) {
+  const t = task(taskId); if (!t) return;
+  const sb = subOf(t, subId);
+  if (sb) sb.done = done; else if (!subId) t.done = done;
+  for (const x of linkedTodos(taskId, subId)) { if (x.done !== done) { x.done = done; x.doneAt = done ? Date.now() : null; } }
+}
 function todoActual(id) { return data.entries.filter((e) => e.todoId === id).reduce((s, e) => s + (e.end - e.start), 0); }
 
+function projectTasksPanel() {
+  const wkey = ymd(ui.weekOf);
+  const projs = data.projects.filter((p) => !p.archived && showType(p.id) && (!ui.taskProj || p.id === ui.taskProj));
+  const onWeek = (tid, sid) => linkedTodos(tid, sid).some((x) => x.week === wkey && !x.done);
+  const row = (p, t, sb) => {
+    const on = onWeek(t.id, sb ? sb.id : null);
+    return `<div class="item ptask ${sb ? 'psub' : ''}" draggable="true" data-ptask="${t.id}" data-psub="${sb ? sb.id : ''}" title="Drag to This week or onto the calendar">
+      <svg class="grip" width="12" height="16" viewBox="0 0 12 16" fill="currentColor" aria-hidden="true"><circle cx="3" cy="3" r="1.4"/><circle cx="9" cy="3" r="1.4"/><circle cx="3" cy="8" r="1.4"/><circle cx="9" cy="8" r="1.4"/><circle cx="3" cy="13" r="1.4"/><circle cx="9" cy="13" r="1.4"/></svg>
+      <input type="checkbox" data-act="ptDone" data-id="${t.id}" data-sid="${sb ? sb.id : ''}" aria-label="Done">
+      <span class="pdot" style="background:${p.color}"></span>
+      <span class="title">${esc(sb ? sb.title : t.title)}${!sb && t.due ? `<div class="small muted">Due ${fmtDate(parseYmd(t.due))}</div>` : ''}</span>
+      ${on ? '<span class="small muted" style="flex:0 0 auto">on list</span>' : `<button class="mini" data-act="ptToWeek" data-id="${t.id}" data-sid="${sb ? sb.id : ''}" title="Add to this week" aria-label="Add to this week"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>`}
+    </div>`;
+  };
+  const body = projs.map((p) => {
+    const ts = data.tasks.filter((t) => t.projectId === p.id && !t.done);
+    if (!ts.length) return '';
+    return `<div class="grouplabel" style="display:flex;align-items:center;gap:6px"><span class="pdot" style="background:${p.color}"></span>${esc(p.name)}</div>` +
+      ts.map((t) => row(p, t) + (t.subs || []).filter((x) => !x.done).map((x) => row(p, t, x)).join('')).join('');
+  }).join('');
+  return `<select data-act="taskProj" aria-label="Filter by project" style="width:100%;margin-bottom:6px"><option value="">All projects</option>${projectOptions(ui.taskProj, { includeNone: false }).replace(/ selected/g, '').replace(`value="${ui.taskProj}"`, `value="${ui.taskProj}" selected`)}</select>
+    <p class="small muted" style="margin:0 0 6px">Drag a task or subtask to This week or onto the calendar, or click the arrow.</p>
+    <div>${body || '<p class="small muted">No open tasks. Add tasks on the Projects page.</p>'}</div>`;
+}
 function renderWeek() {
   carryOver();
   const ws = ui.weekOf, wkey = ymd(ws), now = Date.now();
@@ -179,7 +220,7 @@ function renderWeek() {
       <svg class="grip" width="12" height="16" viewBox="0 0 12 16" fill="currentColor" aria-hidden="true"><circle cx="3" cy="3" r="1.4"/><circle cx="9" cy="3" r="1.4"/><circle cx="3" cy="8" r="1.4"/><circle cx="9" cy="8" r="1.4"/><circle cx="3" cy="13" r="1.4"/><circle cx="9" cy="13" r="1.4"/></svg>
       ${isLater ? '' : `<input type="checkbox" ${t.done ? 'checked' : ''} data-act="toggleTodo" data-id="${t.id}" aria-label="Done">`}
       <span class="pdot" style="background:${p.color}" title="${esc(p.name)}"></span>
-      <span class="title" data-act="editTodo" data-id="${t.id}">${esc(t.title)}${isLater && t.when ? `<div class="small muted">${esc(t.when)}</div>` : ''}</span>
+      <span class="title" data-act="editTodo" data-id="${t.id}">${esc(t.title)}${isLater && t.when ? `<div class="small muted">${esc(t.when)}</div>` : ''}${t.fromTask && t.parent ? `<div class="small muted">↳ ${esc(t.parent)}</div>` : ''}</span>
       <span class="small muted" style="flex:0 0 auto">${est}</span>
       ${isLater ? `<button class="mini" data-act="toWeek" data-id="${t.id}" title="Move to this week" aria-label="Move to this week"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>`
         : t.done ? '' : `<button class="mini" data-act="playTodo" data-id="${t.id}" title="Start timer" aria-label="Start timer"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5l12 7-12 7z"/></svg></button>`}
@@ -200,6 +241,12 @@ function renderWeek() {
       if (en > s) out.push({ kind: 'tracked live', id: '', s, en: Math.max(en, s + 15 * MIN), p: proj(t.projectId), title: t.title || 'Timer running' });
     }
     for (const g of gcalEventsFor(d0, d1)) out.push(g);
+    // side-by-side lanes for overlapping blocks
+    out.sort((a, b) => a.s - b.s || b.en - a.en);
+    let cluster = [], cEnd = 0;
+    const flush = () => { const lanes = []; for (const b of cluster) { let i = lanes.findIndex((e) => e <= b.s); if (i < 0) { i = lanes.length; lanes.push(0); } lanes[i] = b.en; b.lane = i; } for (const b of cluster) b.lanes = lanes.length; cluster = []; };
+    for (const b of out) { if (cluster.length && b.s >= cEnd) flush(); cluster.push(b); cEnd = Math.max(cEnd, b.en); }
+    flush();
     return out;
   };
   const dayTotals = (d0) => {
@@ -212,17 +259,20 @@ function renderWeek() {
     const top = ((b.s - startOfDay(b.s)) / HOUR) * PX_PER_HOUR + 1, h = Math.max(14, ((b.en - b.s) / HOUR) * PX_PER_HOUR - 3);
     const c = b.p ? b.p.color : '#999';
     let style = `top:${top}px;height:${h}px;`;
+    if (b.lanes > 1) style += `left:calc(${(b.lane / b.lanes) * 100}% + 2px);right:auto;width:calc(${100 / b.lanes}% - 4px);`;
     if (b.kind.startsWith('tracked')) style += `background:${c};color:${ink(c)};`;
     else if (b.kind === 'plan') style += `background:${c}29;border-color:${c};`;
-    return `<div class="blk ${b.kind}" style="${style}" ${b.id ? `data-entry="${b.id}"` : ''} title="${esc(b.title)} · ${fmtTime(b.s)}–${fmtTime(b.en)}"><div class="t">${esc(b.title)}</div>${h > 26 ? `<div class="s">${fmtTime(b.s)}–${fmtTime(b.en)}</div>` : ''}</div>`;
+    else if (b.kind === 'gcal') style += `border-left:3px solid ${b.color};`;
+    return `<div class="blk ${b.kind}" style="${style}" ${b.id ? `data-entry="${b.id}"` : ''} ${b.gid ? `data-gcal="${esc(b.gid)}"` : ''} title="${esc(b.title)} · ${fmtTime(b.s)}–${fmtTime(b.en)}"><div class="t">${esc(b.title)}</div>${h > 26 ? `<div class="s">${fmtTime(b.s)}–${fmtTime(b.en)}</div>` : ''}</div>`;
   };
   const isThisWeek = wkey === ymd(weekStart(now));
   const v = $('#view');
   const scrollPrev = $('#scroller')?.scrollTop;
   v.innerHTML = `<div class="wrap">
     ${ui.laterOpen ? `<section class="panel later" aria-label="Later">
-      <div class="panel-head"><h2>Later</h2><button class="mini" data-act="toggleLater" aria-label="Collapse Later list"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button></div>
-      <div data-list="later">${later.map((t) => todoRow(t, true)).join('') || '<p class="small muted">Nothing here yet. Park future to-dos here.</p>'}</div>${addRow('later')}</section>`
+      <div class="panel-head"><h2>${ui.laterTab === 'tasks' ? 'Project tasks' : 'Later'}</h2><button class="mini" data-act="toggleLater" aria-label="Collapse Later list"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button></div>
+      <div class="seg" style="margin-bottom:8px">${[['todos', 'To-dos'], ['tasks', 'Tasks']].map(([k, l]) => `<button style="flex:1 1 0" data-act="laterTab" data-v="${k}" class="${ui.laterTab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      ${ui.laterTab === 'tasks' ? projectTasksPanel() : `<div data-list="later">${later.map((t) => todoRow(t, true)).join('') || '<p class="small muted">Nothing here yet. Park future to-dos here.</p>'}</div>${addRow('later')}`}</section>`
       : `<button class="later-closed" data-act="toggleLater" aria-label="Open Later list">Later (${data.todos.filter((t) => !t.week && !t.done).length})</button>`}
     <section class="panel weeklist" aria-label="This week's to-dos">
       <div class="panel-head"><h2>${isThisWeek ? 'This week' : 'Week of ' + fmtDate(ws)}</h2><span class="small muted">${allWk.filter((t) => t.done).length} of ${allWk.length} done</span></div>
@@ -235,10 +285,11 @@ function renderWeek() {
         <button class="btn" data-act="nextWeek" aria-label="Next week">›</button>
         ${isThisWeek ? '' : '<button class="btn" data-act="thisWeek">Today</button>'}
         <div class="spacer"></div>
+        ${gcalHeaderNote()}
         <div class="legend"><span><i class="sw" style="background:#F034FD29;border:1.5px dashed #F034FD"></i>Planned</span><span><i class="sw" style="background:#F034FD"></i>Tracked</span><span><i class="sw" style="background:var(--gcalBg);border:1px solid var(--gcalLine)"></i>Google Calendar</span></div>
       </div>
       <div class="scrollx"><div style="min-width:760px">
-        <div class="grid7"><div></div>${days.map((d) => { const tt = dayTotals(d); const today = ymd(d) === ymd(now); return `<div class="dayhead ${today ? 'today' : ''}"><div style="font-weight:600">${fmtDate(d, { weekday: 'short' })} ${new Date(d).getDate()}</div><div class="tot">Work ${fmtH(tt.w)}</div><div class="tot">Personal ${fmtH(tt.pe)}</div></div>`; }).join('')}</div>
+        <div class="grid7"><div></div>${days.map((d) => { const tt = dayTotals(d); const today = ymd(d) === ymd(now); return `<div class="dayhead ${today ? 'today' : ''}"><div style="font-weight:600">${fmtDate(d, { weekday: 'short' })} ${new Date(d).getDate()}</div><div class="tot">Work ${fmtH(tt.w)}</div><div class="tot">Personal ${fmtH(tt.pe)}</div>${gcalAllDay(d).map((g) => `<div class="allday" data-gcal="${esc(g.gid)}" style="border-left-color:${g.color}" title="${esc(g.title)}">${esc(g.title)}</div>`).join('')}</div>`; }).join('')}</div>
         <div class="scroller" id="scroller"><div class="grid7">
           <div class="hours">${[...Array(24)].map((_, h) => `<div>${h ? fmtTime(new Date(2000, 0, 1, h).getTime()).toUpperCase() : ''}</div>`).join('')}</div>
           ${days.map((d) => { const today = ymd(d) === ymd(now); return `<div class="daycol ${today ? 'today' : ''}" data-day="${d}">${blocksFor(d).map(blockHtml).join('')}${today ? `<div class="nowline" style="top:${((now - d) / HOUR) * PX_PER_HOUR}px"></div>` : ''}</div>`; }).join('')}
@@ -250,6 +301,7 @@ function renderWeek() {
   const sc = $('#scroller');
   sc.scrollTop = scrollPrev != null ? scrollPrev : (data.settings.scrollHour || 6) * PX_PER_HOUR - 10;
   wireCalendar(); wireDrag();
+  gcalEnsure(ui.weekOf);
 }
 
 // calendar drag-to-create
@@ -271,13 +323,16 @@ function wireCalendar() {
       };
       document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
     });
-    col.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('text/todo')) { e.preventDefault(); col.classList.add('dropzone'); } });
+    col.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('text/todo') || ptDrag) { e.preventDefault(); col.classList.add('dropzone'); } });
     col.addEventListener('dragleave', () => col.classList.remove('dropzone'));
     col.addEventListener('drop', (e) => {
       col.classList.remove('dropzone');
-      const id = e.dataTransfer.getData('text/todo'); const t = todo(id); if (!t) return;
-      e.preventDefault();
       const d0 = +col.dataset.day, rect = col.getBoundingClientRect();
+      let t;
+      if (ptDrag) { t = todoFromTask(ptDrag.taskId, ptDrag.subId, ymd(weekStart(d0))); ptDrag = null; }
+      else t = todo(e.dataTransfer.getData('text/todo'));
+      if (!t) return;
+      e.preventDefault();
       const m = Math.round((((e.clientY - rect.top) / PX_PER_HOUR) * 60) / 15) * 15;
       const len = Math.min(t.estMin || 60, 4 * 60);
       data.entries.push({ id: uid(), plan: true, start: d0 + m * MIN, end: d0 + (m + len) * MIN, projectId: t.projectId || null, todoId: t.id, taskId: t.taskId || null, title: t.title, phase: '', notes: '' });
@@ -292,33 +347,131 @@ function wireDrag() {
   $$('.item[data-todo]').forEach((el) => {
     el.addEventListener('dragstart', (e) => { dragId = el.dataset.todo; e.dataTransfer.setData('text/todo', dragId); e.dataTransfer.effectAllowed = 'copyMove'; el.classList.add('dragging'); });
     el.addEventListener('dragend', () => { el.classList.remove('dragging'); $$('.drop-above').forEach((x) => x.classList.remove('drop-above')); });
-    el.addEventListener('dragover', (e) => { if (!dragId || dragId === el.dataset.todo) return; e.preventDefault(); $$('.drop-above').forEach((x) => x.classList.remove('drop-above')); el.classList.add('drop-above'); });
+    el.addEventListener('dragover', (e) => { if (ptDrag && el.closest('[data-list=week]')) { e.preventDefault(); return; } if (!dragId || dragId === el.dataset.todo) return; e.preventDefault(); $$('.drop-above').forEach((x) => x.classList.remove('drop-above')); el.classList.add('drop-above'); });
     el.addEventListener('drop', (e) => {
-      e.preventDefault(); e.stopPropagation(); if (!dragId || dragId === el.dataset.todo) return;
-      const moving = todo(dragId), target = todo(el.dataset.todo); if (!moving || !target) return;
+      e.preventDefault(); e.stopPropagation();
+      let moving;
+      if (ptDrag) { if (!el.closest('[data-list=week]')) return; moving = todoFromTask(ptDrag.taskId, ptDrag.subId, ymd(ui.weekOf)); ptDrag = null; }
+      else { if (!dragId || dragId === el.dataset.todo) return; moving = todo(dragId); }
+      const target = todo(el.dataset.todo); if (!moving || !target) return;
       moving.week = target.week || null;
       const list = data.todos.filter((t) => (t.week || null) === (target.week || null) && t.id !== moving.id && !t.done).sort((a, b) => (a.order || 0) - (b.order || 0));
       list.splice(list.indexOf(target), 0, moving); list.forEach((t, i) => (t.order = i));
       save(); renderWeek();
     });
   });
+  $$('.item[data-ptask]').forEach((el) => {
+    el.addEventListener('dragstart', (e) => { ptDrag = { taskId: el.dataset.ptask, subId: el.dataset.psub || null }; e.dataTransfer.setData('text/ptask', '1'); e.dataTransfer.effectAllowed = 'copy'; el.classList.add('dragging'); });
+    el.addEventListener('dragend', () => { el.classList.remove('dragging'); setTimeout(() => { ptDrag = null; }, 0); });
+  });
   $$('[data-list]').forEach((list) => {
-    list.addEventListener('dragover', (e) => { if (dragId) e.preventDefault(); });
+    list.addEventListener('dragover', (e) => { if (dragId || (ptDrag && list.dataset.list === 'week')) e.preventDefault(); });
     list.addEventListener('drop', (e) => {
+      if (ptDrag && list.dataset.list === 'week') { e.preventDefault(); todoFromTask(ptDrag.taskId, ptDrag.subId, ymd(ui.weekOf)); ptDrag = null; save(); renderWeek(); return; }
       if (!dragId) return; e.preventDefault(); const t = todo(dragId); if (!t) return;
       t.week = list.dataset.list === 'later' ? null : ymd(ui.weekOf); t.order = 9999; save(); renderWeek();
     });
   });
 }
 
-// Google Calendar placeholder (coming next)
-function gcalEventsFor() { return []; }
+// ---------- Google Calendar (view only) ----------
+// Tokens stay on this computer only (never synced). Settings (client ID, chosen calendars) sync with your data.
+const GSCOPE = 'https://www.googleapis.com/auth/calendar.readonly';
+const gcalCfg = () => (data.settings.gcal = data.settings.gcal || { clientId: '', accounts: [], cals: [] });
+const gtoks = () => { try { return JSON.parse(localStorage.getItem('planner.gcal.tokens')) || {}; } catch (e) { return {}; } };
+const setTok = (acct, tok, exp) => { const t = gtoks(); if (tok) t[acct] = { tok, exp }; else delete t[acct]; localStorage.setItem('planner.gcal.tokens', JSON.stringify(t)); };
+const tokFor = (acct) => { const t = gtoks()[acct]; return t && t.exp > Date.now() + 60000 ? t.tok : null; };
+let gcache = (() => { try { return JSON.parse(localStorage.getItem('planner.gcal.cache')) || {}; } catch (e) { return {}; } })();
+const gInflight = {};
+function gcalOnCals() { const c = gcalCfg(); return c.cals.filter((x) => x.on && c.accounts.includes(x.acct)); }
+function gcalWeekEvents(ws) { const c = gcache[ymd(ws)]; return c ? c.events : []; }
+function gcalEventsFor(d0, d1) {
+  return gcalWeekEvents(weekStart(d0)).filter((g) => !g.allDay && g.end > d0 && g.start < d1)
+    .map((g) => ({ kind: 'gcal', gid: g.key, s: Math.max(g.start, d0), en: Math.min(g.end, d1), color: g.color, title: g.title }));
+}
+function gcalAllDay(d0) { return gcalWeekEvents(weekStart(d0)).filter((g) => g.allDay && g.end > d0 && g.start < d0 + DAY).map((g) => ({ gid: g.key, title: g.title, color: g.color })); }
+function gcalHeaderNote() {
+  const c = gcalCfg(); if (!c.clientId || !c.accounts.length) return '';
+  const need = c.accounts.filter((a) => !tokFor(a) && gcalOnCals().some((x) => x.acct === a));
+  return need.map((a) => `<button class="btn" data-act="gRefresh" data-acct="${esc(a)}" title="Google asks you to confirm about once an hour">↻ Refresh ${esc(a.split('@')[1] || a)} calendar</button>`).join('');
+}
+function gisReady() { return window.google && google.accounts && google.accounts.oauth2; }
+function gAuth(acct, cb) {
+  const c = gcalCfg();
+  if (!c.clientId) { toast('Paste your Google Client ID in Settings first'); return; }
+  if (!gisReady()) { toast('Google sign-in is still loading. Try again in a moment.'); return; }
+  const client = google.accounts.oauth2.initTokenClient({
+    client_id: c.clientId, scope: GSCOPE,
+    callback: async (r) => {
+      if (r.error) { toast('Google: ' + (r.error_description || r.error)); return; }
+      try {
+        const list = await gget(r.access_token, 'users/me/calendarList?maxResults=250');
+        const prim = list.items.find((x) => x.primary); const email = prim ? prim.id : (acct || 'Google account');
+        setTok(email, r.access_token, Date.now() + (r.expires_in || 3600) * 1000);
+        if (!c.accounts.includes(email)) c.accounts.push(email);
+        for (const it of list.items) {
+          const ex = c.cals.find((x) => x.acct === email && x.id === it.id);
+          if (ex) { ex.name = it.summaryOverride || it.summary; ex.color = it.backgroundColor || ex.color; }
+          else c.cals.push({ acct: email, id: it.id, name: it.summaryOverride || it.summary, color: it.backgroundColor || '#9CA3AF', on: !!it.primary });
+        }
+        save(); gcache = {}; localStorage.removeItem('planner.gcal.cache');
+        cb && cb(email); render();
+      } catch (e) { toast('Google Calendar: ' + e.message); }
+    },
+    error_callback: (e) => { if (e && e.type !== 'popup_closed') toast('Google sign-in: ' + (e.message || e.type)); }
+  });
+  client.requestAccessToken(acct ? { prompt: '', login_hint: acct } : { prompt: 'select_account consent' });
+}
+async function gget(tok, path) {
+  const r = await fetch('https://www.googleapis.com/calendar/v3/' + path, { headers: { Authorization: 'Bearer ' + tok } });
+  if (r.status === 401) { const e = new Error('expired'); e.expired = true; throw e; }
+  if (!r.ok) { let m = r.status + ''; try { m = (await r.json()).error.message; } catch (x) { /* */ } throw new Error(m); }
+  return r.json();
+}
+async function gcalEnsure(ws, force) {
+  const key = ymd(ws), cached = gcache[key], cals = gcalOnCals();
+  if (!cals.length || gInflight[key]) return;
+  if (!force && cached && Date.now() - cached.at < 5 * 60000) return;
+  const usable = cals.filter((x) => tokFor(x.acct)); if (!usable.length) return;
+  gInflight[key] = true;
+  try {
+    const tMin = new Date(ws).toISOString(), tMax = new Date(addDays(ws, 7)).toISOString();
+    const events = (cached ? cached.events.filter((g) => !usable.some((c) => c.acct + '|' + c.id === g.cal)) : []);
+    for (const c of usable) {
+      try {
+        const res = await gget(tokFor(c.acct), `calendars/${encodeURIComponent(c.id)}/events?singleEvents=true&orderBy=startTime&maxResults=500&timeMin=${encodeURIComponent(tMin)}&timeMax=${encodeURIComponent(tMax)}`);
+        for (const it of res.items || []) {
+          if (it.status === 'cancelled') continue;
+          const me = (it.attendees || []).find((a) => a.self); if (me && me.responseStatus === 'declined') continue;
+          const allDay = !!(it.start && it.start.date);
+          const start = allDay ? parseYmd(it.start.date) : Date.parse(it.start.dateTime);
+          const end = allDay ? parseYmd(it.end.date) : Date.parse(it.end.dateTime);
+          events.push({ key: c.acct + '|' + c.id + '|' + it.id, cal: c.acct + '|' + c.id, calName: c.name, title: it.summary || '(busy)', start, end, allDay, color: c.color, location: it.location || '', link: it.htmlLink || '' });
+        }
+      } catch (e) { if (e.expired) setTok(c.acct, null); else console.warn('Calendar', c.name, e.message); }
+    }
+    gcache[key] = { at: Date.now(), events };
+    const keep = Object.keys(gcache).sort().slice(-12); gcache = Object.fromEntries(keep.map((k) => [k, gcache[k]]));
+    localStorage.setItem('planner.gcal.cache', JSON.stringify(gcache));
+  } finally { gInflight[key] = false; }
+  if (route() === 'week' && ymd(ui.weekOf) === key && !$('#modalRoot').innerHTML && !(document.activeElement && document.activeElement.matches('input,textarea,select'))) renderWeek();
+}
+function gcalEventModal(gid) {
+  let g = null; for (const k in gcache) { g = gcache[k].events.find((x) => x.key === gid); if (g) break; }
+  if (!g) return;
+  const when = g.allDay ? fmtDate(g.start, { weekday: 'long', month: 'short', day: 'numeric' }) + ' (all day)' : fmtDate(g.start, { weekday: 'long', month: 'short', day: 'numeric' }) + ', ' + fmtTime(g.start) + '–' + fmtTime(g.end);
+  modal(`<h3 style="display:flex;align-items:center;gap:8px"><span class="pdot" style="background:${g.color}"></span>${esc(g.title)}</h3>
+    <p style="margin:4px 0">${esc(when)}</p>${g.location ? `<p class="muted" style="margin:4px 0">${esc(g.location)}</p>` : ''}<p class="small muted" style="margin:4px 0">From Google Calendar: ${esc(g.calName)}. This view is read-only.</p>
+    <div class="actions">${g.link ? `<a class="btn left" href="${esc(g.link)}" target="_blank" rel="noopener">Open in Google</a>` : ''}<button class="btn" data-m="cancel">Close</button>${g.allDay ? '' : '<button class="btn dark" data-m="log">Log this as tracked time</button>'}</div>`, (m) => {
+    m.addEventListener('click', (ev) => { const a = ev.target.closest('[data-m]')?.dataset.m; if (a === 'cancel') closeModal(); if (a === 'log') { closeModal(); entryModal(null, { start: g.start, end: g.end, title: g.title, plan: false }); } });
+  });
+}
 
 // entry (time block) editor
 function entryModal(id, preset = {}) {
   const e = id ? data.entries.find((x) => x.id === id) : null;
   const isNew = !e;
-  const v = e || { start: preset.start, end: preset.end, plan: preset.start > Date.now(), projectId: null, title: '', todoId: null, taskId: null, phase: '', notes: '' };
+  const v = e || { start: preset.start, end: preset.end, plan: preset.plan != null ? preset.plan : preset.start > Date.now(), projectId: null, title: preset.title || '', todoId: null, taskId: null, phase: '', notes: '' };
   const wkTodos = data.todos.filter((t) => t.week === ymd(weekStart(v.start)) || t.id === v.todoId);
   modal(`<h3>${isNew ? 'New time block' : 'Edit time block'}</h3>
     <form id="ef" class="form">
@@ -400,10 +553,11 @@ function renderProjects() {
     const wH = projHours(p.id, ws, now + DAY), mH = projHours(p.id, ms, now + DAY), tH = projHours(p.id, 0, now + DAY);
     const fpw = data.settings.fteHoursPerWeek || 40;
     const fteA = mH / HOUR / (fpw * weeksIn(ms, Math.min(now, addDays(monthStart(addDays(ms, 32)), 0))));
-    const fteT = parseFloat(p.fteTarget) || 0;
+    const fteT = avgPlan(p, ms, monthStart(addDays(ms, 32)));
+    const hasSched = !!(p.periods && p.periods.length);
     const bars = [...Array(8)].map((_, i) => { const a = addDays(ws, -7 * (7 - i)); return projHours(p.id, a, addDays(a, 7)); });
     const mx = Math.max(...bars, HOUR);
-    const tasks = data.tasks.filter((t) => t.projectId === p.id);
+    const tasks = data.tasks.filter((t) => t.projectId === p.id).sort((a, b) => (a.done ? 1 : 0) - (b.done ? 1 : 0));
     const taskAct = (tid) => data.entries.filter((e) => !e.plan && (e.taskId === tid || (e.todoId && todo(e.todoId)?.taskId === tid))).reduce((s, e) => s + (e.end - e.start), 0);
     const earned = p.paid ? (hrs(projHours(p.id, 0, now + DAY)) * (parseFloat(p.rate) || 0)) : 0;
     detail = `<div class="panel">
@@ -421,33 +575,42 @@ function renderProjects() {
         <div class="stat"><div class="k">All time</div><div class="v">${fmtH(tH)}</div></div>
         ${isWork ? '' : `<div class="stat"><div class="k">Earned to date</div><div class="v">${p.paid ? '$' + earned.toLocaleString(undefined, { maximumFractionDigits: 0 }) : '—'}</div></div>`}
       </div>
-      ${isWork && fteT ? `<div class="box" style="margin-top:16px"><div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px"><b>FTE this month: ${fteA.toFixed(2)} of ${fteT.toFixed(2)} target</b><span class="small muted">${p.fteStart ? fmtDate(parseYmd(p.fteStart), { month: 'short', day: 'numeric', year: 'numeric' }) : ''}${p.fteEnd ? ' – ' + fmtDate(parseYmd(p.fteEnd), { month: 'short', day: 'numeric', year: 'numeric' }) : ''}</span></div>
+      ${isWork && fteT ? `<div class="box" style="margin-top:16px"><div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px"><b>FTE this month: ${fteA.toFixed(2)} of ${fteT.toFixed(2)} target</b><span class="small muted">${p.fteStart ? fmtDate(parseYmd(p.fteStart), { month: 'short', day: 'numeric', year: 'numeric' }) : ''}${p.ongoing ? ' – ongoing' : p.fteEnd ? ' – ' + fmtDate(parseYmd(p.fteEnd), { month: 'short', day: 'numeric', year: 'numeric' }) : ''}</span></div>
         <div class="bar" style="margin-top:10px"><div style="width:${Math.min(100, (fteA / fteT) * 100)}%;background:${p.color}"></div></div>
         <div class="small muted" style="margin-top:6px">${fteA >= fteT ? 'Over' : 'Under'} target by ${(Math.abs(fteT - fteA) * fpw).toFixed(1)} hrs/week (1.0 FTE = ${fpw} hrs/week)</div></div>` : ''}
       <form class="form" style="margin-top:16px" data-pform>
         <label>Type<select data-pf="type"><option value="work" ${isWork ? 'selected' : ''}>Work</option><option value="personal" ${!isWork ? 'selected' : ''}>Personal</option></select></label>
         <label>${isWork ? 'Funder / client' : 'Client'}<input type="text" data-pf="client" value="${esc(p.client || '')}"></label>
-        ${isWork ? `<label>FTE target (e.g. 0.25)<input type="number" step="0.01" min="0" max="1" data-pf="fteTarget" value="${esc(p.fteTarget || '')}"></label>
-          <label>Target starts<input type="date" data-pf="fteStart" value="${esc(p.fteStart || '')}"></label>
-          <label>Target ends<input type="date" data-pf="fteEnd" value="${esc(p.fteEnd || '')}"></label>`
-        : `<label>Paid?<select data-pf="paid"><option value="" ${!p.paid ? 'selected' : ''}>Unpaid</option><option value="1" ${p.paid ? 'selected' : ''}>Paid</option></select></label>
+        ${isWork ? '' : `<label>Paid?<select data-pf="paid"><option value="" ${!p.paid ? 'selected' : ''}>Unpaid</option><option value="1" ${p.paid ? 'selected' : ''}>Paid</option></select></label>
           ${p.paid ? `<label>Hourly rate ($)<input type="number" step="1" min="0" data-pf="rate" value="${esc(p.rate || '')}"></label>` : ''}`}
+        ${hasSched ? '' : `${isWork ? `<label>FTE target (e.g. 0.25)<input type="number" step="0.01" min="0" max="1" data-pf="fteTarget" value="${esc(p.fteTarget || '')}"></label>`
+            : `<label>Planned hrs/week (optional)<input type="number" step="0.5" min="0" data-pf="hpw" value="${esc(p.hpw || '')}"></label>`}
+          <label>${isWork ? 'Target starts' : 'Starts'}<input type="date" data-pf="fteStart" value="${esc(p.fteStart || '')}"></label>
+          <label>End<select data-pf="ongoing"><option value="" ${!p.ongoing ? 'selected' : ''}>Has an end date</option><option value="1" ${p.ongoing ? 'selected' : ''}>Ongoing (no end date)</option></select></label>
+          ${p.ongoing ? '' : `<label>${isWork ? 'Target ends' : 'Ends'}<input type="date" data-pf="fteEnd" value="${esc(p.fteEnd || '')}"></label>`}`}
       </form>
+      <div class="sched">
+        ${hasSched ? `<div style="font-weight:600;margin-bottom:6px">${isWork ? 'FTE schedule' : 'Hours schedule'}</div>
+          <div class="sched-row sched-head small muted"><span>From</span><span>To (blank = ongoing)</span><span>${isWork ? 'FTE' : 'Hrs/week'}</span><span></span></div>
+          ${p.periods.map((x) => `<div class="sched-row"><input type="date" data-per="start" data-id="${x.id}" value="${esc(x.start || '')}" aria-label="From"><input type="date" data-per="end" data-id="${x.id}" value="${esc(x.end || '')}" aria-label="To"><input type="number" step="${isWork ? '0.01' : '0.5'}" min="0" data-per="v" data-id="${x.id}" value="${esc(x.v || '')}" aria-label="${isWork ? 'FTE' : 'Hours per week'}"><button class="mini" data-act="delPeriod" data-id="${x.id}" aria-label="Remove period">×</button></div>`).join('')}
+          <button class="btn" data-act="addPeriod" style="margin-top:6px">+ Add period</button>`
+        : `<button class="btn" data-act="addPeriod">${isWork ? 'FTE changes over time? Add a schedule' : 'Hours change over time? Add a schedule'}</button>`}
+      </div>
     </div>
     <div style="display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start">
       <div class="panel" style="flex:999 1 460px;min-width:0">
         <div class="panel-head"><h2>Tasks</h2><span class="small muted">Phase · Due · Est. / actual</span></div>
-        ${tasks.map((t) => `<div class="task">
+        ${tasks.map((t) => `<div class="task ${t.done ? 'task-done' : ''}">
           <div class="task-row">
             <input type="checkbox" ${t.done ? 'checked' : ''} data-tf="done" data-id="${t.id}" aria-label="Task done" style="width:18px;height:18px;accent-color:var(--ink)">
             <input type="text" value="${esc(t.title)}" data-tf="title" data-id="${t.id}" aria-label="Task name" style="${t.done ? 'text-decoration:line-through;color:var(--muted)' : ''}">
             <select data-tf="phase" data-id="${t.id}" aria-label="Phase">${phaseOptions(t.phase)}</select>
             <input type="date" class="hide-sm" value="${esc(t.due || '')}" data-tf="due" data-id="${t.id}" aria-label="Due date">
             <span class="small hide-sm" style="text-align:right;font-variant-numeric:tabular-nums"><input type="text" value="${t.estMin ? minLabel(t.estMin) : ''}" placeholder="est." data-tf="est" data-id="${t.id}" aria-label="Estimate" style="width:52px;padding:4px 5px"> / ${fmtH(taskAct(t.id))}</span>
-            <button class="mini" data-act="delTask" data-id="${t.id}" aria-label="Delete task">×</button>
+            <span style="display:flex;align-items:center;gap:2px;justify-content:flex-end">${t.done ? '' : linkedTodos(t.id, null).some((x) => x.week === ymd(weekStart(Date.now())) && !x.done) ? '<span class="small muted" title="On this week\'s list">✓ This week</span>' : `<button class="mini" type="button" data-act="ptToWeek" data-id="${t.id}" data-sid="" title="Add to this week's to-dos" aria-label="Add to this week" style="width:24px;height:24px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>`}<button class="mini" data-act="delTask" data-id="${t.id}" aria-label="Delete task">×</button></span>
           </div>
-          <div class="subs">${(t.subs || []).map((s) => `<label class="sub ${s.done ? 'done' : ''}"><input type="checkbox" ${s.done ? 'checked' : ''} data-act="toggleSub" data-id="${t.id}" data-sid="${s.id}"><span>${esc(s.title)}</span><button class="mini" type="button" data-act="delSub" data-id="${t.id}" data-sid="${s.id}" aria-label="Delete subtask" style="width:22px;height:22px">×</button></label>`).join('')}
-            <form data-act="addSub" data-id="${t.id}" style="display:flex;gap:6px"><input type="text" name="s" placeholder="+ Subtask" aria-label="New subtask" style="padding:4px 7px;font-size:13px;flex:1 1 0;max-width:320px"></form></div>
+          <div class="subs">${(t.subs || []).slice().sort((a, b) => (a.done ? 1 : 0) - (b.done ? 1 : 0)).map((s) => `<label class="sub ${s.done ? 'done' : ''}"><input type="checkbox" ${s.done ? 'checked' : ''} data-act="toggleSub" data-id="${t.id}" data-sid="${s.id}"><span>${esc(s.title)}</span>${s.done ? '' : linkedTodos(t.id, s.id).some((x) => x.week === ymd(weekStart(Date.now())) && !x.done) ? '<span class="small muted" title="On this week\'s list">✓ This week</span>' : `<button class="mini" type="button" data-act="ptToWeek" data-id="${t.id}" data-sid="${s.id}" title="Add to this week's to-dos" aria-label="Add to this week" style="width:24px;height:24px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>`}<button class="mini" type="button" data-act="delSub" data-id="${t.id}" data-sid="${s.id}" aria-label="Delete subtask" style="width:22px;height:22px">×</button></label>`).join('')}
+            <form data-act="addSub" data-id="${t.id}" style="display:flex;gap:6px;align-items:center"><input type="text" name="s" placeholder="Add a subtask, then press Enter" aria-label="New subtask" style="padding:4px 7px;font-size:13px;flex:1 1 0;max-width:320px"><button class="btn" style="padding:3px 10px;font-size:13px">+ Subtask</button></form></div>
         </div>`).join('') || '<p class="small muted">No tasks yet.</p>'}
         <form class="addrow" data-act="addTask"><input type="text" name="t" placeholder="Add a task…" aria-label="New task"><button class="btn">Add task</button></form>
       </div>
@@ -455,6 +618,9 @@ function renderProjects() {
         <div class="panel"><h2 style="margin-bottom:12px">Hours per week</h2>
           <div class="chart">${bars.map((b) => `<div><span>${b ? (Math.round((b / HOUR) * 10) / 10) : 0}</span><div class="b" style="height:${Math.max(2, (b / mx) * 96)}px;background:${p.color}"></div></div>`).join('')}</div>
           <div class="small muted" style="display:flex;justify-content:space-between;margin-top:6px"><span>${fmtDate(addDays(ws, -49))}</span><span>This week</span></div></div>
+        <div class="panel"><h2 style="margin-bottom:4px">Key dates</h2><p class="small muted" style="margin:0 0 8px">Deadlines and milestones. These show on the Plan page with task due dates.</p>
+          ${(p.dates || []).slice().sort((a, b) => (a.date > b.date ? 1 : -1)).map((d) => `<div style="display:flex;align-items:center;gap:8px;padding:4px 0;border-bottom:1px solid var(--line2)"><span class="small" style="flex:0 0 86px;font-variant-numeric:tabular-nums">${d.date ? fmtDate(parseYmd(d.date), { month: 'short', day: 'numeric', year: 'numeric' }) : ''}</span><span style="flex:1 1 0;min-width:0">${esc(d.label)}</span><button class="mini" data-act="delDate" data-id="${d.id}" aria-label="Delete date" style="width:24px;height:24px">×</button></div>`).join('')}
+          <form data-act="addDate" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px"><input type="text" name="label" placeholder="e.g. Final report due" aria-label="What" style="flex:1 1 140px;min-width:0"><input type="date" name="date" aria-label="Date" required><button class="btn">Add</button></form></div>
         <div class="panel"><h2 style="margin-bottom:8px">Notes</h2><textarea data-pf="notes" rows="6" style="width:100%" aria-label="Project notes">${esc(p.notes || '')}</textarea></div>
         <button class="btn danger" data-act="delProject" style="align-self:flex-start">Delete project</button>
       </div>
@@ -489,6 +655,116 @@ function newProjectModal() {
   });
 }
 
+// ---------- planned load (FTE for work, hrs/week for personal) ----------
+// A project either has one target + dates, or a schedule of periods when the amount changes over time.
+function periodsOf(p) {
+  if (p.periods && p.periods.length) {
+    return p.periods.filter((x) => parseFloat(x.v) > 0).map((x) => ({ a: x.start ? parseYmd(x.start) : null, b: x.end ? addDays(parseYmd(x.end), 1) : null, v: parseFloat(x.v) })).sort((x, y) => (x.a || 0) - (y.a || 0));
+  }
+  const v = parseFloat(p.type === 'work' ? p.fteTarget : p.hpw); if (!(v > 0)) return [];
+  const undated = !p.fteStart && !p.fteEnd && !p.ongoing;
+  return [{ a: p.fteStart ? parseYmd(p.fteStart) : null, b: !p.ongoing && p.fteEnd ? addDays(parseYmd(p.fteEnd), 1) : null, v, undated }];
+}
+// average planned amount over [t0, t1)
+function avgPlan(p, t0, t1) {
+  return periodsOf(p).reduce((s, x) => (x.undated && p.archived ? s : s + x.v * overlap(x.a == null ? -Infinity : x.a, x.b == null ? Infinity : x.b, t0, t1) / (t1 - t0)), 0);
+}
+
+function overbookCheck() {
+  const start = monthStart(Date.now()), over = [];
+  for (let i = 0; i < 24; i++) {
+    const m0b = new Date(new Date(start).getFullYear(), new Date(start).getMonth() + i, 1).getTime(), m1 = new Date(new Date(start).getFullYear(), new Date(start).getMonth() + i + 1, 1).getTime();
+    const tot = data.projects.filter((p) => p.type === 'work').reduce((s, p) => s + avgPlan(p, m0b, m1), 0);
+    if (tot > 1.001) over.push(fmtDate(m0b, { month: 'short', year: 'numeric' }) + ' (' + tot.toFixed(2) + ')');
+  }
+  if (over.length) toast('Heads up: work FTE goes over 1.0 in ' + over.slice(0, 3).join(', ') + (over.length > 3 ? ' and ' + (over.length - 3) + ' more months' : ''));
+}
+
+// ---------- PLAN (year view) ----------
+function renderPlan() {
+  const Y = ui.planYear, y0 = new Date(Y, 0, 1).getTime(), y1 = new Date(Y + 1, 0, 1).getTime(), span = y1 - y0;
+  const pct = (t) => Math.max(0, Math.min(100, ((t - y0) / span) * 100));
+  const months = [...Array(12)].map((_, i) => [new Date(Y, i, 1).getTime(), new Date(Y, i + 1, 1).getTime()]);
+  const fpw = data.settings.fteHoursPerWeek || 40;
+  const rng = (p) => [p.fteStart ? parseYmd(p.fteStart) : null, !p.ongoing && p.fteEnd ? addDays(parseYmd(p.fteEnd), 1) : null];
+  const hasRange = (p) => !!(p.fteStart || p.ongoing || (p.fteEnd && !p.ongoing) || (p.periods && p.periods.length));
+  const want = (p) => ui.planType === 'all' || p.type === ui.planType;
+  const projs = data.projects.filter((p) => want(p) && (() => {
+    const [a, b] = rng(p);
+    const hasDates = (p.dates || []).some((d) => d.date && parseYmd(d.date) >= y0 && parseYmd(d.date) < y1) || data.tasks.some((t) => t.projectId === p.id && t.due && parseYmd(t.due) >= y0 && parseYmd(t.due) < y1);
+    const inYear = p.periods && p.periods.length ? avgPlan(p, y0, y1) > 0 : hasRange(p) ? (a || 0) < y1 && (b || Infinity) > y0 : false;
+    return inYear || hasDates || (!p.archived && !a && !b);
+  })()).sort((a, b) => (a.type === b.type ? 0 : a.type === 'work' ? -1 : 1) || ((rng(a)[0] || 0) - (rng(b)[0] || 0)));
+  // monthly load: share of each month covered by each project's range
+  const share = (p, m0, m1) => { const [a, b] = rng(p); if (!hasRange(p)) return p.archived ? 0 : 1; return overlap(a || m0, b || m1, m0, m1) / (m1 - m0); };
+  const workM = months.map(([m0, m1]) => data.projects.filter((p) => p.type === 'work').reduce((s, p) => s + avgPlan(p, m0, m1), 0));
+  const persM = months.map(([m0, m1]) => data.projects.filter((p) => p.type === 'personal').reduce((s, p) => s + (parseFloat(p.hpw) || 0) * share(p, m0, m1), 0));
+  const now = Date.now();
+  const marks = (p) => [
+    ...(p.dates || []).filter((d) => d.date).map((d) => ({ t: parseYmd(d.date), label: d.label, kind: 'key' })),
+    ...data.tasks.filter((t) => t.projectId === p.id && t.due).map((t) => ({ t: parseYmd(t.due), label: t.title + (t.done ? ' (done)' : ''), kind: t.done ? 'done' : 'task' }))
+  ].filter((m) => m.t >= y0 && m.t < y1);
+  const grid = `<div class="pl-months">${months.map(([m0]) => `<div>${fmtDate(m0, { month: 'short' })}</div>`).join('')}</div>`;
+  const todayLine = now >= y0 && now < y1 ? `<div class="pl-today" style="left:${pct(now)}%"></div>` : '';
+  const row = (p) => {
+    const [a, b] = rng(p), isW = p.type === 'work';
+    const label = isW ? (p.fteTarget ? (+p.fteTarget).toFixed(2) + ' FTE' : '') : (p.hpw ? p.hpw + ' hrs/wk' : '') + (p.paid ? (p.hpw ? ' · ' : '') + 'paid' : '');
+    const pers = periodsOf(p), maxV = isW ? 0.5 : 10, unitLbl = (v) => (isW ? v.toFixed(2) + ' FTE' : Math.round(v * 10) / 10 + ' hrs/wk');
+    const fmtD = (t) => fmtDate(t, { month: 'short', day: 'numeric', year: 'numeric' });
+    let bar;
+    if (pers.length && !pers[0].undated) {
+      bar = pers.filter((x) => (x.a == null || x.a < y1) && (x.b == null || x.b > y0)).map((x, k, arr) => {
+        const l = pct(x.a == null ? y0 : x.a), r = pct(x.b == null ? y1 : x.b), h = 22;
+        const og = x.b == null && k === arr.length - 1;
+        return `<div class="pl-bar" style="left:${l}%;width:${Math.max(0.6, r - l)}%;top:${(30 - h) / 2}px;height:${h}px;background:${og ? `linear-gradient(90deg, ${p.color} 85%, ${p.color}55)` : p.color};color:${ink(p.color)}" title="${esc(p.name)}: ${unitLbl(x.v)}, ${x.a ? fmtD(x.a) : '…'} – ${x.b ? fmtD(addDays(x.b, -1)) : 'ongoing'}"><span>${r - l > 4 ? esc(unitLbl(x.v)) + (k === 0 && p.paid ? ' · paid' : '') + (og ? ' · ongoing' : '') : ''}</span></div>`;
+      }).join('');
+    } else if (hasRange(p) && !(p.ongoing && !a)) {
+      const og = !b;
+      bar = `<div class="pl-bar" style="left:${pct(a || y0)}%;width:${Math.max(0.6, pct(b || y1) - pct(a || y0))}%;background:${og ? `linear-gradient(90deg, ${p.color} 85%, ${p.color}55)` : p.color};color:${ink(p.color)}"><span>${esc(label)}${og ? ' · ongoing' : ''}</span></div>`;
+    } else bar = `<div class="pl-nodates small muted">${pers.length ? esc(unitLbl(pers[0].v)) + ', no dates (counted in every month)' : p.ongoing ? 'Ongoing, no time set' : 'No timeline yet'}</div>`;
+    const ms = marks(p).map((m) => `<div class="pl-mark m-${m.kind}${LIGHT.includes(p.color) ? ' on-light' : ''}" style="left:${pct(m.t)}%;--c:${p.color}" title="${esc(fmtDate(m.t, { month: 'short', day: 'numeric' }) + ': ' + m.label)}"></div>`).join('');
+    return `<div class="pl-row ${p.archived ? 'arch' : ''} ${bar.includes('pl-nodates') ? 'nobar' : ''}"><button class="pl-name" data-act="planOpen" data-id="${p.id}"><span class="pdot" style="background:${p.color}"></span><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}</span></button><div class="pl-track">${bar}${ms}${todayLine}</div></div>`;
+  };
+  const stackRow = (type, unit, cap, label) => {
+    const ps = data.projects.filter((p) => p.type === type);
+    const per = months.map(([m0, m1]) => ps.map((p) => ({ p, v: avgPlan(p, m0, m1) })).filter((x) => x.v > 0.0001));
+    const tot = per.map((xs) => xs.reduce((s, x) => s + x.v, 0));
+    const topOf = (t) => Math.max(cap, t);
+    const fmt = (v) => (unit === 'fte' ? v.toFixed(2) : Math.round(v * 10) / 10 + 'h');
+    return `<div class="pl-row pl-stackrow"><div class="pl-name static">${label}</div><div class="pl-stack">
+      ${per.map((xs, i) => `<div class="pl-col" title="${esc(fmtDate(months[i][0], { month: 'long' }) + ': ' + fmt(tot[i]) + (xs.length ? '\n' + xs.map((x) => x.p.name + ': ' + fmt(x.v)).join('\n') : ''))}">
+        <div class="pl-tot ${unit === 'fte' && tot[i] > cap + 0.001 ? 'over' : ''}">${tot[i] ? fmt(tot[i]) : ''}</div>
+        <div class="pl-area"><div class="pl-segs" style="height:${(tot[i] / topOf(tot[i])) * 100}%">${xs.map((x) => `<div style="flex:${x.v} 1 0;background:${x.p.color};color:${ink(x.p.color)}">${(x.v / topOf(tot[i])) * 100 >= 14 ? `<span>${unit === 'fte' ? x.v.toFixed(2) : Math.round(x.v * 10) / 10}</span>` : ''}</div>`).join('')}</div></div>
+      </div>`).join('')}</div></div>`;
+  };
+  const loadRow = (vals, cap, fmt, label, colorOf) => `<div class="pl-row"><div class="pl-name static">${label}</div><div class="pl-track pl-load">${vals.map((v, i) => { const h = Math.min(100, (v / cap) * 100); return `<div class="pl-cell" title="${fmtDate(months[i][0], { month: 'long' })}: ${fmt(v)}"><div class="pl-fill" style="height:${h}%;background:${colorOf(v)}"></div><span>${fmt(v)}</span></div>`; }).join('')}</div></div>`;
+  const deadlines = data.projects.filter(want).flatMap((p) => marks(p).filter((m) => m.kind !== 'done').map((m) => ({ ...m, p }))).sort((a, b) => a.t - b.t);
+  const up = deadlines.filter((d) => d.t >= startOfDay(now)).slice(0, 12);
+  const gaps = workM.map((v, i) => ({ i, open: 1 - v })).filter((g) => g.open >= 0.1 && months[g.i][1] > now);
+  $('#view').innerHTML = `<div class="rep" style="max-width:1400px">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px">
+      <h1 style="margin:0;font-size:22px">Plan</h1>
+      <button class="btn" data-act="planYear" data-v="-1" aria-label="Previous year">‹</button><b style="font-size:18px">${Y}</b><button class="btn" data-act="planYear" data-v="1" aria-label="Next year">›</button>
+      <div class="seg">${[['all', 'All'], ['work', 'Work'], ['personal', 'Personal']].map(([k, l]) => `<button data-act="planType" data-v="${k}" class="${ui.planType === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <div class="spacer"></div>
+      <div class="legend"><span><i class="sw" style="background:#2A9388"></i>Project dates</span><span><i class="pl-key-sw"></i>Key date</span><span><i class="pl-task-sw"></i>Task due</span><span><i class="sw" style="background:linear-gradient(90deg,#2A9388 60%,#2A938855)"></i>Ongoing</span><span><i class="sw" style="background:#F034FD;width:2px"></i>Today</span></div>
+    </div>
+    <section class="card" style="padding:14px">
+      <div class="pl-row pl-head"><div class="pl-name static"></div>${grid}</div>
+      ${ui.planType !== 'personal' ? stackRow('work', 'fte', 1, 'Work FTE booked<div class="small muted" style="font-weight:400">by project, full bar = 1.0 (' + fpw + ' hrs/wk)</div>') : ''}
+      ${ui.planType !== 'work' ? stackRow('personal', 'hpw', 10, 'Personal hrs/week<div class="small muted" style="font-weight:400">by project, full bar = 10 hrs</div>') : ''}
+      ${(() => { const rows = projs.map(row), withBar = rows.filter((r) => !r.includes(' nobar')), noBar = rows.filter((r) => r.includes(' nobar'));
+        return (withBar.join('') || (noBar.length ? '' : '<p class="muted">No projects yet.</p>')) + (noBar.length ? `<div class="pl-sub small muted">No timeline yet</div>` + noBar.join('') : ''); })()}
+    </section>
+    <div style="display:flex;flex-wrap:wrap;gap:16px">
+      <section class="card" style="flex:1 1 380px"><h2 style="margin-bottom:10px">Coming up</h2>
+        ${up.map((d) => `<div style="display:flex;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--line2)"><span class="small" style="flex:0 0 64px;font-variant-numeric:tabular-nums">${fmtDate(d.t)}</span><span class="pdot" style="background:${d.p.color}"></span><span style="flex:1 1 0;min-width:0">${esc(d.label)}<div class="small muted">${esc(d.p.name)}${d.kind === 'task' ? ' · task' : ''}</div></span></div>`).join('') || '<p class="small muted">No upcoming deadlines. Add key dates or task due dates on a project page.</p>'}</section>
+      ${ui.planType !== 'personal' ? `<section class="card" style="flex:1 1 380px"><h2 style="margin-bottom:10px">Open work capacity <span class="small muted" style="font-weight:400">(FTE not yet booked)</span></h2>
+        ${gaps.length ? gaps.map((g) => `<div class="hbar"><span>${fmtDate(months[g.i][0], { month: 'long' })}</span><div class="track"><div class="fill" style="width:${Math.min(100, g.open * 100)}%;background:#22D3EE"></div></div><span style="text-align:right">${g.open.toFixed(2)}</span></div>`).join('') + `<p class="small muted">Months with at least 0.10 FTE (${(0.1 * fpw).toFixed(0)} hrs/week) not yet booked, based on FTE targets and project dates.</p>` : '<p class="small muted">No open capacity in the rest of this year, based on FTE targets and project dates.</p>'}</section>` : ''}
+    </div>
+  </div>`;
+}
+
 // ---------- REPORTS ----------
 function repRange() {
   const now = Date.now(), r = ui.rep;
@@ -521,9 +797,9 @@ function renderReports() {
   for (const e of entriesIn(a, b)) { const p = proj(e.projectId), o = clipped(e); if (p.type === 'work') work += o; else if (p.type === 'personal') pers += o; if (p.paid && p.rate) { earned += hrs(o) * parseFloat(p.rate); earnedH += o; } }
   const byProj = new Map();
   for (const e of ents) byProj.set(e.projectId || '', (byProj.get(e.projectId || '') || 0) + clipped(e));
-  const workProjs = data.projects.filter((p) => p.type === 'work' && (byProj.get(p.id) || (!p.archived && p.fteTarget)));
+  const workProjs = data.projects.filter((p) => p.type === 'work' && (byProj.get(p.id) || (!p.archived && periodsOf(p).length)));
   let totT = 0, totA = 0, totH = 0;
-  const fteRows = workProjs.map((p) => { const h = byProj.get(p.id) || 0, act = h / HOUR / (fpw * wk), tg = parseFloat(p.fteTarget) || 0; totT += tg; totA += act; totH += h; const d = act - tg;
+  const fteRows = workProjs.map((p) => { const h = byProj.get(p.id) || 0, act = h / HOUR / (fpw * wk), tg = avgPlan(p, a, Math.max(a + DAY, Math.min(b, now))); totT += tg; totA += act; totH += h; const d = act - tg;
     return `<tr><th scope="row" style="font-weight:500"><span style="display:inline-flex;align-items:center;gap:8px"><span class="pdot" style="background:${p.color}"></span>${esc(p.name)}</span></th><td class="r">${hrs(h).toFixed(1)}</td><td class="r">${tg ? tg.toFixed(2) : '—'}</td><td class="r">${act.toFixed(2)}</td><td class="r" style="color:${!tg ? 'inherit' : d < 0 ? '#C2410C' : '#2563EB'}">${tg ? (d >= 0 ? '+' : '−') + Math.abs(d).toFixed(2) : ''}</td></tr>`; }).join('');
   // estimated vs actual on completed to-dos
   let estSum = 0, actSum = 0, nEst = 0;
@@ -566,6 +842,30 @@ function renderReports() {
 }
 
 // ---------- SETTINGS ----------
+function gcalSettingsHtml() {
+  const c = gcalCfg(), origin = location.origin;
+  return `<section class="panel"><h2>Google Calendar</h2>
+    <p class="muted">Shows your calendars on the week grid. View only: the planner never changes your Google Calendar.</p>
+    <details ${c.clientId ? '' : 'open'}><summary style="cursor:pointer;font-weight:600">One-time setup (about 10 minutes)</summary><ol>
+      <li>Go to <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">console.cloud.google.com</a>, sign in with your <b>personal</b> Google account, and create a project named <code>Planner</code>.</li>
+      <li>Open <a href="https://console.cloud.google.com/apis/library/calendar-json.googleapis.com" target="_blank" rel="noopener">Google Calendar API</a> and click <b>Enable</b>.</li>
+      <li>Open <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noopener">Google Auth Platform</a> and click <b>Get started</b>. App name <code>Planner</code>, your email as support email, Audience <b>External</b>, then finish.</li>
+      <li>Under <b>Audience → Test users</b>, click <b>Add users</b> and add <b>both</b> your personal Gmail and your PSU email.</li>
+      <li>Under <b>Clients</b>, click <b>Create client</b>. Type <b>Web application</b>. Under <b>Authorized JavaScript origins</b>, add <code>${esc(origin)}</code> (no path, no slash at the end). Click <b>Create</b>.</li>
+      <li>Copy the <b>Client ID</b> (ends in <code>.apps.googleusercontent.com</code>) and paste it below.</li></ol>
+      <p class="small muted">When you sign in, Google will say the app isn't verified. That's expected for a personal app: click <b>Continue</b>.</p></details>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><input type="text" id="gClientId" value="${esc(c.clientId)}" placeholder="Google Client ID" aria-label="Google Client ID" style="flex:1 1 260px"><button class="btn" data-act="gSaveId">Save</button></div>
+    ${c.clientId ? `<div style="margin-top:14px">
+      ${c.accounts.map((a) => `<div class="box" style="margin-bottom:10px">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px"><b style="flex:1 1 auto">${esc(a)}</b>
+          <span class="small muted">${tokFor(a) ? 'Connected on this computer' : 'Needs a refresh on this computer'}</span>
+          <button class="btn" data-act="gRefresh" data-acct="${esc(a)}">Refresh</button><button class="btn danger" data-act="gRemove" data-acct="${esc(a)}">Remove</button></div>
+        <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px">${c.cals.filter((x) => x.acct === a).map((x) => `<label style="display:flex;align-items:center;gap:8px"><input type="checkbox" data-act="gCal" data-acct="${esc(a)}" data-cal="${esc(x.id)}" ${x.on ? 'checked' : ''}><span class="pdot" style="background:${x.color}"></span>${esc(x.name)}</label>`).join('')}</div>
+      </div>`).join('')}
+      <button class="btn dark" data-act="gAdd">+ Add Google account</button>
+      <p class="small muted">Add your PSU account and your personal account separately. Tick the calendars you want on your week. Google asks you to confirm about once an hour; when it does, a <b>Refresh</b> button shows above your calendar.</p></div>` : ''}
+  </section>`;
+}
 function renderSettings() {
   const s = data.settings, connected = DropboxSync.isConnected();
   $('#view').innerHTML = `<div class="settings">
@@ -573,16 +873,17 @@ function renderSettings() {
     <section class="panel"><h2>Sync with Dropbox</h2>
       <p class="muted">Saves your data to your own Dropbox so your work and home computers stay in sync. Without it, data stays only in this browser.</p>
       ${connected ? `<p><b>Connected.</b> Your data is saved to <code>Dropbox/Apps/&lt;your app name&gt;/planner-data.json</code>.</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn dark" data-act="syncNow">Sync now</button><button class="btn" data-act="dbxDisconnect">Disconnect this computer</button></div>`
-      : `<details ${s.dropboxAppKey ? '' : 'open'}><summary style="cursor:pointer;font-weight:600">One-time setup (about 5 minutes)</summary><ol>
+      : `<details ${s.dropboxAppKey ? '' : 'open'}><summary style="cursor:pointer;font-weight:600">One-time setup (about 5 minutes, 6 steps)</summary><ol>
           <li>Go to <a href="https://www.dropbox.com/developers/apps/create" target="_blank" rel="noopener">dropbox.com/developers/apps/create</a> and sign in.</li>
           <li>Choose <b>Scoped access</b>, then <b>App folder</b>. Name it anything, like <code>Planner-Ciara</code>. Click <b>Create app</b>.</li>
           <li>On the <b>Permissions</b> tab, tick <code>files.content.write</code> and <code>files.content.read</code>, then click <b>Submit</b>.</li>
           <li>Back on the <b>Settings</b> tab, under <b>OAuth 2 → Redirect URIs</b>, paste <code>${esc(DropboxSync.redirectUri())}</code> and click <b>Add</b>.</li>
+          <li>On that same <b>Settings</b> tab, set <b>Allow public clients (Implicit Grant &amp; PKCE)</b> to <b>Allow</b>.</li>
           <li>Copy the <b>App key</b> from that page and paste it below.</li></ol></details>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><input type="text" id="dbxKey" value="${esc(s.dropboxAppKey)}" placeholder="Dropbox app key" aria-label="Dropbox app key" style="flex:1 1 220px"><button class="btn dark" data-act="dbxConnect">Connect Dropbox</button></div>
         <p class="small muted">The app key isn't secret, but no password is ever stored here. You'll sign in on Dropbox's own page.</p>`}
     </section>
-    <section class="panel"><h2>Google Calendar</h2><p class="muted">Coming in the next version: your PSU and personal calendars shown on the week grid (view only).</p></section>
+    ${gcalSettingsHtml()}
     <section class="panel"><h2>Phases</h2><p class="small muted">One per line. These show up in every phase menu. You can also add new ones from any menu.</p><textarea id="phases" rows="7" style="width:100%">${esc(s.phases.join('\n'))}</textarea><div style="margin-top:8px"><button class="btn" data-act="savePhases">Save phases</button></div></section>
     <section class="panel"><h2>Preferences</h2><div class="form">
       <label>Hours in 1.0 FTE<input type="number" id="fpw" value="${s.fteHoursPerWeek}" min="1" max="80"></label>
@@ -611,7 +912,10 @@ document.addEventListener('click', (e) => {
     case 'prevWeek': ui.weekOf = addDays(ui.weekOf, -7); renderWeek(); break;
     case 'nextWeek': ui.weekOf = addDays(ui.weekOf, 7); renderWeek(); break;
     case 'thisWeek': ui.weekOf = weekStart(Date.now()); renderWeek(); break;
-    case 'toggleTodo': { const t = todo(id); t.done = el.checked; t.doneAt = t.done ? Date.now() : null; save(); renderWeek(); break; }
+    case 'toggleTodo': { const t = todo(id); t.done = el.checked; t.doneAt = t.done ? Date.now() : null; if (t.fromTask) setItemDone(t.taskId, t.subId, t.done); save(); renderWeek(); break; }
+    case 'laterTab': ui.laterTab = el.dataset.v; renderWeek(); break;
+    case 'ptDone': setItemDone(id, el.dataset.sid || null, el.checked); save(); render(); break;
+    case 'ptToWeek': { const td = todoFromTask(id, el.dataset.sid || null, ymd(ui.weekOf)); td.order = 9999; save(); render(); toast('Added “' + td.title + '” to ' + (route() === 'week' ? 'this week' : 'this week’s to-dos')); break; }
     case 'playTodo': { const t = todo(id); startTimer({ projectId: t.projectId || null, todoId: t.id, taskId: t.taskId || null, title: t.title }); break; }
     case 'toWeek': { const t = todo(id); t.week = ymd(ui.weekOf); t.order = -1; save(); renderWeek(); break; }
     case 'editTodo': todoModal(id); break;
@@ -619,12 +923,21 @@ document.addEventListener('click', (e) => {
     case 'projFilter': ui.projFilter = el.dataset.v; renderProjects(); break;
     case 'toggleArch': ui.archOpen = !ui.archOpen; renderProjects(); break;
     case 'newProject': newProjectModal(); break;
+    case 'addPeriod': { const p = proj(ui.selProject); p.periods = p.periods || [];
+      if (!p.periods.length) { const v = p.type === 'work' ? p.fteTarget : p.hpw; p.periods.push({ id: uid(), start: p.fteStart || '', end: p.ongoing ? '' : p.fteEnd || '', v: v || '' }); }
+      else { const last = p.periods[p.periods.length - 1]; const st = last.end ? ymd(addDays(parseYmd(last.end), 1)) : ''; p.periods.push({ id: uid(), start: st, end: '', v: '' }); }
+      save(); renderProjects(); break; }
+    case 'delPeriod': { const p = proj(ui.selProject); p.periods = (p.periods || []).filter((x) => x.id !== id); save(); renderProjects(); break; }
+    case 'delDate': { const p = proj(ui.selProject); p.dates = (p.dates || []).filter((d) => d.id !== id); save(); renderProjects(); break; }
+    case 'planYear': ui.planYear += +el.dataset.v; renderPlan(); break;
+    case 'planType': ui.planType = el.dataset.v; renderPlan(); break;
+    case 'planOpen': ui.selProject = id; location.hash = '#projects'; break;
     case 'color': { const p = proj(ui.selProject); p.color = el.dataset.c; save(); renderProjects(); break; }
     case 'archive': { const p = proj(ui.selProject); p.archived = !p.archived; p.archivedAt = p.archived ? Date.now() : null; if (p.archived) ui.archOpen = true; save(); renderProjects(); toast(p.archived ? 'Archived' : 'Restored'); break; }
     case 'exportProject': { const p = proj(ui.selProject); download(p.name.replace(/[^\w-]+/g, '_') + '_time.csv', csvFor(data.entries.filter((x) => !x.plan && x.projectId === p.id))); break; }
     case 'delProject': { const p = proj(ui.selProject); if (!confirm(`Delete “${p.name}”? Its time entries become Unassigned. Archiving keeps everything instead.`)) return; data.projects = data.projects.filter((x) => x.id !== p.id); data.tasks = data.tasks.filter((t) => t.projectId !== p.id); data.entries.forEach((x) => { if (x.projectId === p.id) x.projectId = null; }); data.todos.forEach((x) => { if (x.projectId === p.id) x.projectId = null; }); ui.selProject = null; save(); renderProjects(); break; }
     case 'delTask': { if (!confirm('Delete this task and its subtasks?')) return; data.tasks = data.tasks.filter((t) => t.id !== id); save(); renderProjects(); break; }
-    case 'toggleSub': { const t = task(id); const s = t.subs.find((x) => x.id === el.dataset.sid); s.done = el.checked; save(); renderProjects(); break; }
+    case 'toggleSub': setItemDone(id, el.dataset.sid, el.checked); save(); renderProjects(); break;
     case 'delSub': { e.preventDefault(); const t = task(id); t.subs = t.subs.filter((x) => x.id !== el.dataset.sid); save(); renderProjects(); break; }
     case 'repRange': ui.rep.range = el.dataset.v; renderReports(); break;
     case 'repType': ui.rep.type = el.dataset.v; renderReports(); break;
@@ -633,12 +946,17 @@ document.addEventListener('click', (e) => {
     case 'dbxConnect': { const k = $('#dbxKey').value.trim(); if (!k) { toast('Paste your Dropbox app key first'); return; } data.settings.dropboxAppKey = k; save({ noSync: true }); DropboxSync.startConnect(k); break; }
     case 'dbxDisconnect': DropboxSync.disconnect(); setSync('Not syncing'); renderSettings(); break;
     case 'syncNow': pull(true); break;
+    case 'gSaveId': gcalCfg().clientId = $('#gClientId').value.trim(); save(); toast('Saved'); renderSettings(); break;
+    case 'gAdd': gAuth(null, (em) => toast('Connected ' + em)); break;
+    case 'gRefresh': gAuth(el.dataset.acct, () => toast('Calendar refreshed')); break;
+    case 'gRemove': { const c = gcalCfg(), a = el.dataset.acct; if (!confirm('Remove ' + a + ' from the planner?')) return; c.accounts = c.accounts.filter((x) => x !== a); c.cals = c.cals.filter((x) => x.acct !== a); const old = gtoks()[a]?.tok; setTok(a, null); try { if (old) google.accounts.oauth2.revoke(old, () => {}); } catch (e) { /* */ } gcache = {}; localStorage.removeItem('planner.gcal.cache'); save(); renderSettings(); break; }
+    case 'gCal': { const x = gcalCfg().cals.find((y) => y.acct === el.dataset.acct && y.id === el.dataset.cal); x.on = el.checked; save(); gcache = {}; localStorage.removeItem('planner.gcal.cache'); break; }
     case 'savePhases': data.settings.phases = $('#phases').value.split('\n').map((x) => x.trim()).filter(Boolean); save(); toast('Phases saved'); break;
     case 'savePrefs': data.settings.fteHoursPerWeek = parseFloat($('#fpw').value) || 40; data.settings.scrollHour = +$('#scrollHour').value; save(); toast('Saved'); break;
     case 'backup': download('planner-backup-' + ymd(Date.now()) + '.json', JSON.stringify(data, null, 1), 'application/json'); break;
   }
 });
-document.addEventListener('click', (e) => { const b = e.target.closest('.blk[data-entry]'); if (b) entryModal(b.dataset.entry); });
+document.addEventListener('click', (e) => { const b = e.target.closest('.blk[data-entry]'); if (b) entryModal(b.dataset.entry); const g = e.target.closest('[data-gcal]'); if (g) gcalEventModal(g.dataset.gcal); });
 document.addEventListener('change', (e) => {
   const el = e.target;
   if (el.dataset.act === 'assign') {
@@ -647,20 +965,23 @@ document.addEventListener('change', (e) => {
     else { const p = proj(v); Object.assign(t, { projectId: p.id, title: p.name }); }
     save(); renderTop(); renderWeek(); return;
   }
+  if (el.dataset.act === 'taskProj') { ui.taskProj = el.value; renderWeek(); return; }
   if (el.dataset.act === 'phaseProject') { ui.rep.phaseProject = el.value; renderReports(); return; }
   if (el.dataset.act === 'repFrom') { ui.rep.from = el.value; renderReports(); return; }
   if (el.dataset.act === 'repTo') { ui.rep.to = el.value; renderReports(); return; }
   if (el.dataset.act === 'dayNote') { const k = el.dataset.day; if (el.value.trim()) data.dayNotes[k] = el.value; else delete data.dayNotes[k]; save(); return; }
+  if (el.dataset.per) { const p = proj(ui.selProject); const x = (p.periods || []).find((y) => y.id === el.dataset.id); if (x) { x[el.dataset.per] = el.value; p.periods.sort((m, n) => (m.start || '') < (n.start || '') ? -1 : 1); save(); renderProjects(); if (p.type === 'work') overbookCheck(); } return; }
   if (el.dataset.pf) {
     const p = proj(ui.selProject); const f = el.dataset.pf;
-    p[f] = f === 'paid' ? !!el.value : el.value; save();
-    if (['type', 'paid', 'fteTarget', 'fteStart', 'fteEnd', 'rate'].includes(f)) renderProjects();
+    p[f] = f === 'paid' || f === 'ongoing' ? !!el.value : el.value; save();
+    if (['type', 'paid', 'fteTarget', 'fteStart', 'fteEnd', 'rate', 'hpw', 'ongoing'].includes(f)) { renderProjects(); if (p.type === 'work' && ['fteTarget', 'fteStart', 'fteEnd', 'ongoing', 'type'].includes(f)) overbookCheck(); }
     return;
   }
   if (el.dataset.tf) {
     const t = task(el.dataset.id); const f = el.dataset.tf;
-    if (f === 'done') t.done = el.checked; else if (f === 'est') t.estMin = parseHours(el.value);
+    if (f === 'done') setItemDone(t.id, null, el.checked); else if (f === 'est') t.estMin = parseHours(el.value);
     else if (f === 'phase') { handleNewPhase(el); t.phase = el.value === '__new' ? '' : el.value; } else t[f] = el.value;
+    if (f === 'title') data.todos.forEach((x) => { if (x.fromTask && x.taskId === t.id) { if (x.subId) x.parent = t.title; else x.title = t.title; } });
     save(); if (f === 'done' || f === 'phase') renderProjects();
   }
 });
@@ -675,6 +996,9 @@ document.addEventListener('submit', (e) => {
     const title = f.t.value.trim(); if (!title) return;
     data.tasks.push({ id: uid(), projectId: ui.selProject, title, phase: '', due: '', estMin: null, done: false, subs: [] });
     save(); renderProjects(); setTimeout(() => $('form[data-act=addTask] input')?.focus(), 0);
+  } else if (a === 'addDate') {
+    if (!f.date.value) return; const p = proj(ui.selProject); p.dates = p.dates || [];
+    p.dates.push({ id: uid(), label: f.label.value.trim() || 'Deadline', date: f.date.value }); save(); renderProjects();
   } else if (a === 'addSub') {
     const title = f.s.value.trim(); if (!title) return;
     const t = task(f.dataset.id); t.subs = t.subs || []; t.subs.push({ id: uid(), title, done: false });
