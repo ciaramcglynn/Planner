@@ -216,3 +216,17 @@ code{background:var(--soft);padding:1px 5px;border-radius:5px;font-size:12px}
 .prog .track,.t .track{height:12px;background:var(--soft);border-radius:6px;overflow:hidden}
 .prog .fill,.t .fill{height:100%;border-radius:6px}
 @media (max-width:760px){.prog{grid-template-columns:110px minmax(0,1fr) 44px}.prog>.small{display:none}}
+
+/* move / resize time blocks */
+.blk[data-entry]{cursor:grab}
+.blk .rz{position:absolute;left:0;right:0;height:6px;cursor:ns-resize;z-index:1}
+.blk .rz-t{top:0}.blk .rz-b{bottom:0}
+.blk .rz:hover{background:rgba(255,255,255,.35)}
+.blk.dragging{cursor:grabbing;z-index:6;opacity:.9;box-shadow:0 6px 16px rgba(0,0,0,.25)}
+body.noselect{user-select:none;-webkit-user-select:none}
+
+.item .to-later{opacity:0;transition:opacity .15s}.item:hover .to-later,.item .to-later:focus-visible{opacity:1}
+
+.prog .left-h{font-weight:600;color:var(--text)}
+
+.left-t th.num,.left-t td.num{text-align:right;font-variant-numeric:tabular-nums}.left-t .pdot{display:inline-block;vertical-align:middle;margin-right:6px}.left-t tr.tot td{border-top:1px solid var(--line)}

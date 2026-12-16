@@ -78,6 +78,13 @@ function modal(html, onMount) {
   const bg = root.firstChild;
   bg.addEventListener('mousedown', (e) => { if (e.target === bg) closeModal(); });
   const first = root.querySelector('input,select,textarea'); if (first) setTimeout(() => first.focus(), 30);
+  // Enter in any field saves (instead of the browser reloading the page)
+  const saveBtn = () => root.querySelector('[data-m=save]');
+  root.querySelectorAll('form').forEach((f) => f.addEventListener('submit', (e) => { e.preventDefault(); const b = saveBtn(); if (b) b.click(); }));
+  bg.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing || !e.target.matches('input:not([type=checkbox]):not([type=radio]):not([type=button]), select')) return;
+    e.preventDefault(); const b = saveBtn(); if (b) b.click();
+  });
   onMount && onMount(root.querySelector('.modal'));
 }
 function closeModal() { $('#modalRoot').innerHTML = ''; }
@@ -223,7 +230,7 @@ function renderWeek() {
       <span class="title" data-act="editTodo" data-id="${t.id}">${esc(t.title)}${isLater && t.when ? `<div class="small muted">${esc(t.when)}</div>` : ''}${t.fromTask && t.parent ? `<div class="small muted">↳ ${esc(t.parent)}</div>` : ''}</span>
       <span class="small muted" style="flex:0 0 auto">${est}</span>
       ${isLater ? `<button class="mini" data-act="toWeek" data-id="${t.id}" title="Move to this week" aria-label="Move to this week"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>`
-        : t.done ? '' : `<button class="mini" data-act="playTodo" data-id="${t.id}" title="Start timer" aria-label="Start timer"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5l12 7-12 7z"/></svg></button>`}
+        : t.done ? '' : `<button class="mini to-later" data-act="toLater" data-id="${t.id}" title="Send back to Later" aria-label="Send back to Later"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M19 12H5M11 6l-6 6 6 6"/></svg></button><button class="mini" data-act="playTodo" data-id="${t.id}" title="Start timer" aria-label="Start timer"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5l12 7-12 7z"/></svg></button>`}
     </div>`;
   };
   const addRow = (where) => `<form class="addrow" data-act="addTodo" data-where="${where}"><input type="text" name="title" placeholder="${where === 'later' ? 'Add to Later…' : 'Add a to-do…'}" aria-label="New to-do"><select name="project" aria-label="Project" style="max-width:110px">${projectOptions(null)}</select><button class="btn" aria-label="Add">+</button></form>`;
@@ -263,7 +270,7 @@ function renderWeek() {
     if (b.kind.startsWith('tracked')) style += `background:${c};color:${ink(c)};`;
     else if (b.kind === 'plan') style += `background:${c}29;border-color:${c};`;
     else if (b.kind === 'gcal') style += `border-left:3px solid ${b.color};`;
-    return `<div class="blk ${b.kind}" style="${style}" ${b.id ? `data-entry="${b.id}"` : ''} ${b.gid ? `data-gcal="${esc(b.gid)}"` : ''} title="${esc(b.title)} · ${fmtTime(b.s)}–${fmtTime(b.en)}"><div class="t">${esc(b.title)}</div>${h > 26 ? `<div class="s">${fmtTime(b.s)}–${fmtTime(b.en)}</div>` : ''}</div>`;
+    return `<div class="blk ${b.kind}" style="${style}" ${b.id ? `data-entry="${b.id}"` : ''} ${b.gid ? `data-gcal="${esc(b.gid)}"` : ''} title="${esc(b.title)} · ${fmtTime(b.s)}–${fmtTime(b.en)}">${b.id ? '<div class="rz rz-t"></div>' : ''}<div class="t">${esc(b.title)}</div>${h > 26 ? `<div class="s">${fmtTime(b.s)}–${fmtTime(b.en)}</div>` : ''}${b.id ? '<div class="rz rz-b"></div>' : ''}</div>`;
   };
   const isThisWeek = wkey === ymd(weekStart(now));
   const v = $('#view');
@@ -306,6 +313,46 @@ function renderWeek() {
 
 // calendar drag-to-create
 function wireCalendar() {
+  // drag a block to move it (also to another day); drag its top or bottom edge to resize
+  $$('.blk[data-entry]').forEach((el) => el.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    const en = data.entries.find((x) => x.id === el.dataset.entry); if (!en) return;
+    e.preventDefault(); e.stopPropagation();
+    const mode = e.target.closest('.rz-t') ? 't' : e.target.closest('.rz-b') ? 'b' : 'm';
+    const x0 = e.clientX, y0 = e.clientY, s0 = en.start, e0 = en.end, q = 15 * MIN;
+    const d00 = +el.closest('.daycol').dataset.day;
+    let moved = false, ns = s0, ne = e0;
+    const mv = (ev) => {
+      const dy = ev.clientY - y0;
+      if (!moved && Math.abs(dy) < 4 && Math.abs(ev.clientX - x0) < 4) return;
+      if (!moved) { moved = true; el.classList.add('dragging'); document.body.classList.add('noselect'); if (mode === 'm') { el.style.left = ''; el.style.right = ''; el.style.width = ''; } }
+      const dm = Math.round(((dy / PX_PER_HOUR) * 60) / 15) * 15 * MIN;
+      let col = el.closest('.daycol');
+      if (mode === 'm') {
+        const under = document.elementsFromPoint(ev.clientX, ev.clientY).find((n) => n.classList && n.classList.contains('daycol'));
+        if (under && under !== col) { under.appendChild(el); col = under; }
+        const dd = +col.dataset.day - d00;
+        ns = s0 + dm + dd; ne = e0 + dm + dd;
+      } else if (mode === 't') ns = Math.min(s0 + dm, e0 - q);
+      else ne = Math.max(e0 + dm, s0 + q);
+      const cd = +col.dataset.day;
+      el.style.top = ((ns - cd) / HOUR) * PX_PER_HOUR + 1 + 'px';
+      el.style.height = Math.max(14, ((ne - ns) / HOUR) * PX_PER_HOUR - 3) + 'px';
+      const st = el.querySelector('.s'); if (st) st.textContent = fmtTime(ns) + '–' + fmtTime(ne);
+      el.title = fmtTime(ns) + '–' + fmtTime(ne);
+    };
+    const up = () => {
+      document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up);
+      document.body.classList.remove('noselect');
+      if (!moved) return;
+      const kill = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+      document.addEventListener('click', kill, { capture: true, once: true });
+      setTimeout(() => document.removeEventListener('click', kill, true), 60);
+      if (ns !== s0 || ne !== e0) { en.start = ns; en.end = ne; save(); toast((mode === 'm' ? 'Moved to ' : 'Now ') + fmtTime(ns) + '–' + fmtTime(ne)); }
+      renderWeek();
+    };
+    document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+  }));
   $$('.daycol').forEach((col) => {
     col.addEventListener('mousedown', (e) => {
       if (e.button !== 0 || e.target !== col) return;
@@ -647,7 +694,6 @@ function newProjectModal() {
     $$('.swatch', m).forEach((b) => b.addEventListener('click', () => { color = b.dataset.c; $$('.swatch', m).forEach((x) => x.classList.toggle('on', x === b)); }));
     const f = $('#npf', m);
     const go = () => { const name = f.name.value.trim(); if (!name) { f.name.focus(); return; } const p = { id: uid(), name, type: f.type.value, client: f.client.value.trim(), color, createdAt: Date.now() }; data.projects.push(p); ui.selProject = p.id; save(); closeModal(); location.hash = '#projects'; render(); };
-    f.addEventListener('submit', (e) => { e.preventDefault(); go(); });
     m.addEventListener('click', (ev) => { const a = ev.target.closest('[data-m]')?.dataset.m; if (a === 'cancel') closeModal(); if (a === 'save') go(); });
   });
 }
@@ -800,6 +846,10 @@ function renderReports() {
   const workProjs = data.projects.filter((p) => p.type === 'work' && (byProj.get(p.id) || (!p.archived && periodsOf(p).length)));
   const rangeWeeks = (b - a) / (7 * DAY);
   const planRows = data.projects.filter((p) => p.type === 'work').map((p) => { const plan = avgPlan(p, a, b) * fpw * rangeWeeks, done = byProjAll.get(p.id) || 0; return { p, plan, done, pct: plan ? (hrs(done) / plan) * 100 : 0 }; }).filter((x) => x.plan > 0.05);
+  // whole-period target (this month / this week) so we can show hours left
+  const fullEnd = (r.range === 'month' || !['week','7','lastmonth','3m','custom'].includes(r.range)) ? monthStart(addDays(monthStart(now), 40)) : r.range === 'week' ? b : null;
+  const leftLbl = r.range === 'week' ? 'this week' : 'in ' + fmtDate(a, { month: 'long' });
+  if (fullEnd) planRows.forEach((x) => { x.full = avgPlan(x.p, a, fullEnd) * fpw * ((fullEnd - a) / (7 * DAY)); x.left = Math.max(0, x.full - hrs(x.done)); });
   const planTot = planRows.reduce((t, x) => t + x.plan, 0), planDone = planRows.reduce((t, x) => t + x.done, 0), planPct = planTot ? (hrs(planDone) / planTot) * 100 : 0;
   const taskTime = (tid, t0, t1) => data.entries.filter((e) => !e.plan && (e.taskId === tid || (e.todoId && todo(e.todoId)?.taskId === tid))).reduce((t, e) => t + overlap(e.start, e.end, t0, t1), 0);
   const lastWork = (tid) => data.entries.filter((e) => !e.plan && (e.taskId === tid || (e.todoId && todo(e.todoId)?.taskId === tid))).reduce((m, e) => Math.max(m, e.end), 0);
@@ -835,7 +885,12 @@ function renderReports() {
       <div class="card"><div class="muted">Actual vs estimated</div><div class="big">${diff == null ? '—' : (diff >= 0 ? '+' : '') + diff + '%'}</div><div class="small muted">${diff == null ? 'Add estimates to to-dos and track time on them to see this' : `Completed to-dos took ${Math.abs(diff)}% ${diff >= 0 ? 'longer' : 'less time'} than planned (${nEst} with estimates)`}</div></div>
       <div class="card"><div class="muted">Earned (paid side work)</div><div class="big">$${earned.toLocaleString(undefined, { maximumFractionDigits: 0 })}</div><div class="small muted">${fmtH(earnedH)} on paid projects</div></div>
     </div>
-    ${r.type !== 'personal' ? `<section class="card"><h2 style="margin-bottom:4px">Planned work hours done</h2><p class="small muted" style="margin:0 0 12px">Hours logged vs hours your FTE targets plan for ${esc(label)} (1.0 FTE = ${fpw} hrs/week).</p>
+    ${r.type !== 'personal' && fullEnd && planRows.length ? `<section class="card"><h2 style="margin-bottom:4px">Hours left ${leftLbl}</h2><p class="small muted" style="margin:0 0 12px">Your full ${r.range === 'week' ? 'week' : 'month'} target for each work project, minus what you've logged so far.</p>
+      <table class="t left-t"><thead><tr><th>Project</th><th class="num">Target</th><th class="num">Logged</th><th class="num">Left</th></tr></thead><tbody>
+      ${planRows.map((x) => `<tr><td><span class="pdot" style="background:${x.p.color}"></span> ${esc(x.p.name)}</td><td class="num">${x.full.toFixed(1)}h</td><td class="num">${hrs(x.done).toFixed(1)}h</td><td class="num"><b>${x.left.toFixed(1)}h</b></td></tr>`).join('')}
+      <tr class="tot"><td><b>All work</b></td><td class="num">${planRows.reduce((t, x) => t + x.full, 0).toFixed(1)}h</td><td class="num">${hrs(planDone).toFixed(1)}h</td><td class="num"><b>${planRows.reduce((t, x) => t + x.left, 0).toFixed(1)}h</b></td></tr>
+      </tbody></table></section>` : ''}
+    ${r.type !== 'personal' ? `<section class="card"><h2 style="margin-bottom:4px">${b > now ? 'Planned hours to date' : 'Planned hours'}</h2><p class="small muted" style="margin:0 0 12px">${b > now ? `Hours logged vs. your FTE target up to today (${fmtDate(a)} – ${fmtDate(now)}).` : `Hours logged vs. your FTE target for ${esc(label)}.`}</p>
       ${planRows.length ? planRows.map((x) => `<div class="prog"><span style="display:flex;align-items:center;gap:8px;min-width:0"><span class="pdot" style="background:${x.p.color}"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(x.p.name)}</span></span>
         <div class="track"><div class="fill" style="width:${Math.min(100, x.pct)}%;background:${x.p.color}"></div></div>
         <span class="small" style="text-align:right;font-variant-numeric:tabular-nums">${hrs(x.done).toFixed(1)} of ${x.plan.toFixed(1)} hrs</span><b style="text-align:right">${Math.round(x.pct)}%</b></div>`).join('')
@@ -935,6 +990,7 @@ document.addEventListener('click', (e) => {
     case 'ptDone': setItemDone(id, el.dataset.sid || null, el.checked); save(); render(); break;
     case 'ptToWeek': { const td = todoFromTask(id, el.dataset.sid || null, ymd(ui.weekOf)); td.order = 9999; save(); render(); toast('Added “' + td.title + '” to ' + (route() === 'week' ? 'this week' : 'this week’s to-dos')); break; }
     case 'playTodo': { const t = todo(id); startTimer({ projectId: t.projectId || null, todoId: t.id, taskId: t.taskId || null, title: t.title }); break; }
+    case 'toLater': { const t = todo(id); if (!t) break; t.week = null; t.order = -1; save(); renderWeek(); toast('Moved “' + t.title + '” to Later'); break; }
     case 'toWeek': { const t = todo(id); t.week = ymd(ui.weekOf); t.order = -1; save(); renderWeek(); break; }
     case 'editTodo': todoModal(id); break;
     case 'selProject': ui.selProject = id; renderProjects(); break;
